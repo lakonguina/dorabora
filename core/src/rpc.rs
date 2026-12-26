@@ -8,7 +8,9 @@ use serde::{Deserialize, Serialize};
 
 use crate::catalog::{blocklist_presets, element_catalog, ServiceDef, DELAY_CHOICES_MINUTES};
 use crate::imported::parse_blocklist;
-use crate::model::{Bookmark, PendingAction, Snapshot, Window};
+use crate::model::{
+    Bookmark, CloudBlocklistRef, CloudListLink, PendingAction, SharedListRules, Snapshot, Window,
+};
 use crate::store::Store;
 use crate::time;
 use crate::{BlocklistPreset, ElementRule, CORE_VERSION};
@@ -147,6 +149,27 @@ pub enum CoreRpcRequest {
     },
     RequestUninstall,
     CancelUninstall,
+    ExportListRules {
+        list_id: String,
+    },
+    SetListCloudLink {
+        list_id: String,
+        #[serde(default)]
+        cloud: Option<Box<CloudListLink>>,
+        #[serde(default)]
+        stamp_current_hash: bool,
+    },
+    ApplyCloudList {
+        cloud: Box<CloudListLink>,
+        name: String,
+        rules: Box<SharedListRules>,
+        #[serde(default)]
+        target_platform: String,
+        #[serde(default)]
+        apply_schedule: bool,
+        #[serde(default)]
+        apply_suggested_delay: bool,
+    },
 }
 
 /// Domain RPC response returned by [`Store::handle_rpc`].
@@ -167,6 +190,18 @@ pub enum CoreRpcResponse {
     },
     CreatedList {
         list_id: String,
+        snapshot: Box<Snapshot>,
+    },
+    ExportedList {
+        list_id: String,
+        name: String,
+        rules: Box<SharedListRules>,
+        local_hash: String,
+        cloud: Option<Box<CloudListLink>>,
+    },
+    AppliedCloudList {
+        list_id: String,
+        missing_blocklists: Vec<CloudBlocklistRef>,
         snapshot: Box<Snapshot>,
     },
     UrlCheck {
@@ -529,6 +564,53 @@ impl Store {
                 mutated = true;
                 policy_changed = true;
                 CoreRpcResponse::Snapshot {
+                    snapshot: Box::new(self.snapshot()),
+                }
+            }
+            CoreRpcRequest::ExportListRules { list_id } => match self.export_list_rules(&list_id) {
+                Some((list, rules, local_hash)) => CoreRpcResponse::ExportedList {
+                    list_id: list.id,
+                    name: list.name,
+                    rules: Box::new(rules),
+                    local_hash,
+                    cloud: list.cloud.map(Box::new),
+                },
+                None => CoreRpcResponse::Error {
+                    message: format!("List not found: {list_id}"),
+                },
+            },
+            CoreRpcRequest::SetListCloudLink {
+                list_id,
+                cloud,
+                stamp_current_hash,
+            } => {
+                self.set_list_cloud_link(&list_id, cloud.map(|c| *c), stamp_current_hash);
+                mutated = true;
+                CoreRpcResponse::Snapshot {
+                    snapshot: Box::new(self.snapshot()),
+                }
+            }
+            CoreRpcRequest::ApplyCloudList {
+                cloud,
+                name,
+                rules,
+                target_platform,
+                apply_schedule,
+                apply_suggested_delay,
+            } => {
+                let (list_id, missing_blocklists) = self.apply_cloud_list(
+                    *cloud,
+                    &name,
+                    &rules,
+                    &target_platform,
+                    apply_schedule,
+                    apply_suggested_delay,
+                );
+                mutated = true;
+                policy_changed = true;
+                CoreRpcResponse::AppliedCloudList {
+                    list_id,
+                    missing_blocklists,
                     snapshot: Box::new(self.snapshot()),
                 }
             }

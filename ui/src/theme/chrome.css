@@ -1822,6 +1822,222 @@ html[data-resolved-scheme='dark'] .cr-icon-tile.is-symbolic img {
   gap: 14px;
 }
 
+.cr-dialog.cr-dialog-medium {
+  width: min(480px, 100%);
+}
+
+.cr-dialog.cr-dialog-wide {
+  width: min(580px, 100%);
+}
+
+.cr-dialog-head {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 12px;
+}
+
+.cr-sr-only {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  padding: 0;
+  margin: -1px;
+  overflow: hidden;
+  clip: rect(0, 0, 0, 0);
+  white-space: nowrap;
+  border: 0;
+}
+
+.cr-btn-compact {
+  height: 30px;
+  padding: 0 11px;
+  font-size: 12px;
+}
+
+.cr-btn-compact svg {
+  width: 15px;
+  height: 15px;
+}
+
+.cr-cloud-badge {
+  display: inline-flex;
+  align-items: center;
+  height: 20px;
+  padding: 0 8px;
+  border-radius: 999px;
+  background: var(--cr-omnibox-bg);
+  border: 1px solid var(--cr-divider);
+  color: var(--cr-text-secondary);
+  font-size: 11px;
+  font-weight: 600;
+  white-space: nowrap;
+  flex-shrink: 0;
+}
+
+.cr-cloud-badge.is-public {
+  background: var(--cr-success-tonal);
+  border-color: transparent;
+  color: var(--cr-success);
+}
+
+.cr-cloud-badge.is-update {
+  background: var(--cr-primary-tonal);
+  border-color: transparent;
+  color: var(--cr-on-primary-tonal);
+}
+
+.cr-cloud-badge.is-dirty {
+  background: var(--cr-warning-tonal);
+  border-color: transparent;
+  color: var(--cr-on-warning);
+}
+
+.cr-cloud-update-banner {
+  border-color: var(--cr-primary);
+}
+
+.cr-share-options {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.cr-share-option {
+  display: flex;
+  align-items: flex-start;
+  gap: 12px;
+  width: 100%;
+  padding: 12px;
+  border-radius: 14px;
+  border: 1.5px solid var(--cr-divider);
+  background: var(--cr-card-bg);
+  text-align: left;
+  cursor: pointer;
+  transition: border-color 130ms ease, background 130ms ease;
+}
+
+.cr-share-option:hover {
+  background: var(--cr-card-hover);
+}
+
+.cr-share-option.selected {
+  border-color: var(--cr-primary);
+  background: color-mix(in srgb, var(--cr-primary-tonal) 32%, var(--cr-card-bg));
+}
+
+.cr-share-url-box {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 8px 8px 8px 12px;
+  border-radius: 12px;
+  border: 1px solid var(--cr-border);
+  background: var(--cr-omnibox-bg);
+}
+
+.cr-share-url-text {
+  flex: 1;
+  min-width: 0;
+  font-size: 12.5px;
+  color: var(--cr-text-primary);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  user-select: all;
+}
+
+.cr-copy-btn.is-copied {
+  background: var(--cr-success-tonal);
+  color: var(--cr-success);
+}
+
+.cr-cloud-signin-box {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 14px;
+  border-radius: 14px;
+  border: 1px solid var(--cr-divider);
+  background: var(--cr-card-bg);
+}
+
+.cr-cloud-toolbar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.cr-cloud-dir-list {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  max-height: 50vh;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  padding-right: 2px;
+}
+
+.cr-cloud-item-card {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 13px 14px;
+  border-radius: 14px;
+  border: 1px solid var(--cr-divider);
+  background: var(--cr-card-bg);
+}
+
+.cr-cloud-item-top {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 12px;
+}
+
+.cr-cloud-item-desc {
+  font-size: 12.5px;
+  color: var(--cr-text-secondary);
+  line-height: 1.4;
+  text-wrap: pretty;
+}
+
+.cr-cloud-preview-chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.cr-cloud-installed-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  height: 32px;
+  padding: 0 12px;
+  border-radius: 999px;
+  background: var(--cr-omnibox-bg);
+  color: var(--cr-text-secondary);
+  font-size: 12px;
+  font-weight: 600;
+  flex-shrink: 0;
+}
+
+.cr-cloud-installed-pill svg {
+  width: 15px;
+  height: 15px;
+}
+
+.cr-cloud-empty {
+  padding: 28px 16px;
+  text-align: center;
+  font-size: 13px;
+  color: var(--cr-text-secondary);
+  border-radius: 14px;
+  border: 1px dashed var(--cr-divider);
+}
+
 .cr-dialog-title {
   font-size: 17px;
   font-weight: 600;

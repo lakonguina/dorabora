@@ -10,11 +10,16 @@ import type {
   Bookmark,
   CloudAccountStatus,
   CloudActivityOverview,
+  CloudBlocklistRef,
+  CloudListLink,
+  CloudListsApiAction,
   CoreMeta,
   HostInfo,
+  HostPlatform,
   InstalledApp,
   OpenTabsTelemetryPayload,
   ServiceDef,
+  SharedListRules,
   SitePermissionDecision,
   SitePermissionsSnapshot,
   Snapshot,
@@ -90,6 +95,34 @@ export interface HostBridge {
   ): Promise<Snapshot>;
   removeImportedList(listId: string): Promise<Snapshot>;
   cancelImportedListRemoval(listId: string): Promise<Snapshot>;
+  exportListRules(listId: string): Promise<{
+    readonly listId: string;
+    readonly name: string;
+    readonly rules: SharedListRules;
+    readonly localHash: string;
+    readonly cloud: CloudListLink | null;
+  }>;
+  setListCloudLink(
+    listId: string,
+    cloud: CloudListLink | null,
+    stampCurrentHash?: boolean,
+  ): Promise<Snapshot>;
+  applyCloudList(params: {
+    readonly cloud: CloudListLink;
+    readonly name: string;
+    readonly rules: SharedListRules;
+    readonly targetPlatform: HostPlatform;
+    readonly applySchedule: boolean;
+    readonly applySuggestedDelay: boolean;
+  }): Promise<{
+    readonly listId: string;
+    readonly missingBlocklists: readonly CloudBlocklistRef[];
+    readonly snapshot: Snapshot;
+  }>;
+  cloudListsCall<T = Record<string, unknown>>(
+    action: CloudListsApiAction,
+    payload?: Record<string, unknown>,
+  ): Promise<T>;
   upsertService(service: ServiceDef): Promise<Snapshot>;
   removeService(id: string): Promise<Snapshot>;
 
@@ -222,6 +255,7 @@ interface AndroidJsInterface {
     platform: string,
     flush: boolean,
   ): void;
+  cloudListsCall?(reqId: string, action: string, payloadJson: string): void;
   reportOpenTabsJson?(payloadJson: string): void;
   openUsageAccessSettings?(): void;
   setDefaultBrowser?(): void;
@@ -379,6 +413,76 @@ abstract class BaseHostBridge implements HostBridge {
       op: 'cancel_imported_list_removal',
       list_id: listId,
     });
+  }
+
+  async exportListRules(listId: string): Promise<{
+    readonly listId: string;
+    readonly name: string;
+    readonly rules: SharedListRules;
+    readonly localHash: string;
+    readonly cloud: CloudListLink | null;
+  }> {
+    const resp = await this.dispatchCoreRpc({
+      op: 'export_list_rules',
+      list_id: listId,
+    });
+    return {
+      listId: String(resp['list_id'] ?? listId),
+      name: String(resp['name'] ?? ''),
+      rules: resp['rules'] as SharedListRules,
+      localHash: String(resp['local_hash'] ?? ''),
+      cloud: (resp['cloud'] as CloudListLink | null | undefined) ?? null,
+    };
+  }
+
+  setListCloudLink(
+    listId: string,
+    cloud: CloudListLink | null,
+    stampCurrentHash = false,
+  ): Promise<Snapshot> {
+    return this.rpcSnapshot({
+      op: 'set_list_cloud_link',
+      list_id: listId,
+      cloud,
+      stamp_current_hash: stampCurrentHash,
+    });
+  }
+
+  async applyCloudList(params: {
+    readonly cloud: CloudListLink;
+    readonly name: string;
+    readonly rules: SharedListRules;
+    readonly targetPlatform: HostPlatform;
+    readonly applySchedule: boolean;
+    readonly applySuggestedDelay: boolean;
+  }): Promise<{
+    readonly listId: string;
+    readonly missingBlocklists: readonly CloudBlocklistRef[];
+    readonly snapshot: Snapshot;
+  }> {
+    const resp = await this.dispatchCoreRpc({
+      op: 'apply_cloud_list',
+      cloud: params.cloud,
+      name: params.name,
+      rules: params.rules,
+      target_platform: params.targetPlatform,
+      apply_schedule: params.applySchedule,
+      apply_suggested_delay: params.applySuggestedDelay,
+    });
+    return {
+      listId: String(resp['list_id'] ?? ''),
+      missingBlocklists: Array.isArray(resp['missing_blocklists'])
+        ? (resp['missing_blocklists'] as CloudBlocklistRef[])
+        : [],
+      snapshot: resp['snapshot'] as Snapshot,
+    };
+  }
+
+  cloudListsCall<T = Record<string, unknown>>(
+    _action: CloudListsApiAction,
+    _payload?: Record<string, unknown>,
+  ): Promise<T> {
+    return Promise.reject(new Error('Cloud lists unavailable on this host'));
   }
 
   upsertService(service: ServiceDef): Promise<Snapshot> {
@@ -558,6 +662,14 @@ class AndroidHostBridge extends BaseHostBridge {
         readonly reject: (e: Error) => void;
       }
     | null = null;
+  private cloudListsReqSeq = 0;
+  private readonly pendingCloudListCalls = new Map<
+    string,
+    {
+      readonly resolve: (d: unknown) => void;
+      readonly reject: (e: Error) => void;
+    }
+  >();
 
   constructor(android: AndroidJsInterface) {
     super();
@@ -852,6 +964,24 @@ class AndroidHostBridge extends BaseHostBridge {
     });
   }
 
+  override cloudListsCall<T = Record<string, unknown>>(
+    action: CloudListsApiAction,
+    payload: Record<string, unknown> = {},
+  ): Promise<T> {
+    return new Promise((resolve, reject) => {
+      if (!this.android.cloudListsCall) {
+        reject(new Error('Cloud lists unavailable on this Android build'));
+        return;
+      }
+      const reqId = `cl_${++this.cloudListsReqSeq}`;
+      this.pendingCloudListCalls.set(reqId, {
+        resolve: resolve as (d: unknown) => void,
+        reject,
+      });
+      this.android.cloudListsCall(reqId, action, JSON.stringify(payload));
+    });
+  }
+
   override reportOpenTabs(payload: OpenTabsTelemetryPayload): void {
     this.android.reportOpenTabsJson?.(JSON.stringify(payload));
   }
@@ -914,6 +1044,18 @@ class AndroidHostBridge extends BaseHostBridge {
             pending.reject(new Error(err));
           } else {
             pending.resolve(p['data'] as CloudActivityOverview);
+          }
+        }
+      } else if (eventName === 'cloud-lists-result') {
+        const reqId = String(p['reqId'] ?? '');
+        const pending = this.pendingCloudListCalls.get(reqId);
+        if (pending) {
+          this.pendingCloudListCalls.delete(reqId);
+          const err = p['error'];
+          if (typeof err === 'string' && err) {
+            pending.reject(new Error(err));
+          } else {
+            pending.resolve(p['data']);
           }
         }
       } else if (eventName === 'cloud-status') {
@@ -1023,8 +1165,8 @@ class ChromeExtensionHostBridge extends BaseHostBridge {
       .catch(() => null);
     return {
       platform: 'desktop',
-      appVersion: resp?.appVersion ?? '0.9.4',
-      coreVersion: resp?.coreVersion ?? '0.9.4',
+      appVersion: resp?.appVersion ?? '0.9.5',
+      coreVersion: resp?.coreVersion ?? '0.9.5',
       isDev: Boolean(resp?.isDev),
       enforcementActive: resp?.enforcementActive ?? true,
       enforcementSummary:
@@ -1036,7 +1178,7 @@ class ChromeExtensionHostBridge extends BaseHostBridge {
   override async getMeta(): Promise<CoreMeta> {
     const resp = await this.dispatchCoreRpc({op: 'get_desktop_meta'});
     return {
-      core_version: String(resp['core_version'] ?? '0.9.4'),
+      core_version: String(resp['core_version'] ?? '0.9.5'),
       element_catalog: Array.isArray(resp['element_catalog'])
         ? (resp['element_catalog'] as CoreMeta['element_catalog'])
         : [],
@@ -1166,6 +1308,25 @@ class ChromeExtensionHostBridge extends BaseHostBridge {
     });
     if (!resp?.ok || !resp.data) {
       throw new Error(resp?.error || 'Failed to load activity stats');
+    }
+    return resp.data;
+  }
+
+  override async cloudListsCall<T = Record<string, unknown>>(
+    action: CloudListsApiAction,
+    payload: Record<string, unknown> = {},
+  ): Promise<T> {
+    const resp = await this.runtime.sendMessage<{
+      readonly ok?: boolean;
+      readonly data?: T;
+      readonly error?: string;
+    }>({
+      type: 'cloud_lists_call',
+      action,
+      payload,
+    });
+    if (!resp?.ok || !resp.data) {
+      throw new Error(resp?.error || 'Cloud lists request failed');
     }
     return resp.data;
   }

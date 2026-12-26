@@ -11,6 +11,7 @@ import {html, nothing, type TemplateResult} from 'lit';
 
 import {CHROME_ICONS} from '../icons/chrome_icons.ts';
 import type {InstalledApp, RuleList, Snapshot} from '../model/types.ts';
+import {hasUnpublishedLocalListEdits} from '../state/cloud_lists_actions.ts';
 import type {StoreController} from '../state/store_controller.ts';
 import {
   buildUnifiedServices,
@@ -146,6 +147,14 @@ export function renderBlockingPage(store: StoreController): TemplateResult {
   }
 
   const userLists = snap.rule_lists.filter((l) => l.source_url === null);
+  const anyCloudLinked = userLists.some((l) => Boolean(l.cloud?.cloud_id));
+  const pendingCloudUpdates = userLists
+    .map((list) => {
+      const cid = list.cloud?.cloud_id;
+      const remote = cid ? store.availableCloudUpdates.get(cid) : undefined;
+      return remote ? {list, remote} : null;
+    })
+    .filter((entry): entry is NonNullable<typeof entry> => entry !== null);
 
   return html`
     <div class="cr-internal-page">
@@ -154,6 +163,14 @@ export function renderBlockingPage(store: StoreController): TemplateResult {
           <h1 class="cr-page-title">Blocking</h1>
           ${store.blockingTab === 'rules'
             ? html`
+                <button
+                  type="button"
+                  class="cr-btn cr-btn-tonal"
+                  @click=${() => store.openCloudDirectoryDialog('public')}
+                >
+                  ${CHROME_ICONS.globe}
+                  <span>Browse lists</span>
+                </button>
                 <button
                   type="button"
                   class="cr-btn cr-btn-primary"
@@ -165,8 +182,8 @@ export function renderBlockingPage(store: StoreController): TemplateResult {
                 <button
                   type="button"
                   class="cr-icon-btn"
-                  aria-label="Refresh installed apps & rules"
-                  title="Refresh installed apps & rules"
+                  aria-label="Refresh rules & check list updates"
+                  title="Refresh rules & check list updates"
                   ?disabled=${store.blockingRefreshing}
                   @click=${() => void store.refreshBlockingPage(true)}
                 >
@@ -225,8 +242,85 @@ export function renderBlockingPage(store: StoreController): TemplateResult {
             : html`
                 ${renderUnlockWaitTimeCard(store, snap)}
 
+                ${pendingCloudUpdates.length > 0
+                  ? html`
+                      <div class="cr-card cr-cloud-update-banner">
+                        ${pendingCloudUpdates.map(
+                          ({list, remote}) => html`
+                            <div
+                              class="cr-row"
+                              style="flex-wrap:wrap;gap:12px"
+                            >
+                              <span class="cr-icon-tile blue">
+                                ${CHROME_ICONS.download}
+                              </span>
+                              <div class="cr-row-body">
+                                <div class="cr-row-title-line">
+                                  <div class="cr-row-title">
+                                    ${displayListName(list)}
+                                  </div>
+                                  <span class="cr-cloud-badge is-update">
+                                    v${list.cloud?.synced_version ?? 1} &rarr;
+                                    v${remote.version}
+                                  </span>
+                                </div>
+                                <div class="cr-row-subtitle">
+                                  ${remote.ruleCount}
+                                  ${remote.ruleCount === 1 ? 'rule' : 'rules'}
+                                  by ${remote.authorName} · New version ready
+                                </div>
+                              </div>
+                              <button
+                                type="button"
+                                class="cr-btn cr-btn-primary"
+                                ?disabled=${store.cloudListsBusy}
+                                @click=${() =>
+                                  store.requestImportOrUpdateCloudList(remote)}
+                              >
+                                Update to v${remote.version}
+                              </button>
+                            </div>
+                          `,
+                        )}
+                      </div>
+                    `
+                  : nothing}
+
                 <div class="cr-section-bar">
                   <span class="cr-section-label">Your rule lists</span>
+                  <div style="display:flex;align-items:center;gap:6px">
+                    ${store.cloudStatus?.signedIn
+                      ? html`
+                          <button
+                            type="button"
+                            class="cr-btn cr-btn-outline cr-btn-compact"
+                            @click=${() =>
+                              store.openCloudDirectoryDialog('mine')}
+                          >
+                            ${CHROME_ICONS.devices}
+                            <span>My synced lists</span>
+                          </button>
+                        `
+                      : nothing}
+                    ${anyCloudLinked
+                      ? html`
+                          <button
+                            type="button"
+                            class="cr-btn cr-btn-outline cr-btn-compact"
+                            ?disabled=${store.cloudCheckingUpdates}
+                            @click=${() =>
+                              void store.checkCloudListUpdates(true)}
+                          >
+                            ${CHROME_ICONS.reload}
+                            <span>
+                              ${store.cloudCheckingUpdates
+                                ? 'Checking…'
+                                : 'Check updates'}
+                            </span>
+                          </button>
+                        `
+                      : nothing}
+                  </div>
                 </div>
 
                 <div class="cr-card">
@@ -275,6 +369,46 @@ function renderListSummaryRow(
 
   const pendingRemoval = snap.pending_list_removals[list.id];
   const displayName = displayListName(list);
+  const cloudLink = list.cloud;
+  const remoteUpdate = cloudLink?.cloud_id
+    ? store.availableCloudUpdates.get(cloudLink.cloud_id)
+    : undefined;
+  const hasLocalEdits = hasUnpublishedLocalListEdits(
+    list,
+    snap,
+    store.cloudStatus?.uid,
+  );
+  const isCloudOwner = Boolean(
+    cloudLink &&
+      (!cloudLink.owner_uid || cloudLink.owner_uid === store.cloudStatus?.uid),
+  );
+
+  let cloudBadge: TemplateResult | typeof nothing = nothing;
+  if (!isImported && cloudLink?.cloud_id) {
+    if (remoteUpdate) {
+      cloudBadge = html`<span class="cr-cloud-badge is-update">
+        Update v${remoteUpdate.version}
+      </span>`;
+    } else if (hasLocalEdits) {
+      cloudBadge = html`<span class="cr-cloud-badge is-dirty">
+        Local edits
+      </span>`;
+    } else if (isCloudOwner) {
+      cloudBadge = html`<span
+        class="cr-cloud-badge ${cloudLink.visibility === 'public'
+          ? 'is-public'
+          : ''}"
+      >
+        ${cloudLink.visibility === 'public' ? 'Public' : 'Synced'} ·
+        v${cloudLink.synced_version}
+      </span>`;
+    } else {
+      cloudBadge = html`<span class="cr-cloud-badge">
+        by ${cloudLink.author_name || 'Community'} ·
+        v${cloudLink.synced_version}
+      </span>`;
+    }
+  }
 
   const tileClass = isImported
     ? 'emerald'
@@ -294,7 +428,10 @@ function renderListSummaryRow(
     >
       <span class="cr-icon-tile ${tileClass}">${tileIcon}</span>
       <div class="cr-row-body">
-        <div class="cr-row-title">${displayName}</div>
+        <div class="cr-row-title-line">
+          <div class="cr-row-title">${displayName}</div>
+          ${cloudBadge}
+        </div>
         <div class="cr-row-subtitle">
           ${pendingRemoval !== undefined
             ? html`<span class="cr-pending-chip">
@@ -333,6 +470,19 @@ function renderListDetailPage(
   const pendingDelayAt = snap.pending_list_delays[list.id];
   const pendingRemovalAt = snap.pending_list_removals[list.id];
   const displayName = displayListName(list);
+  const cloudLink = list.cloud;
+  const remoteUpdate = cloudLink?.cloud_id
+    ? store.availableCloudUpdates.get(cloudLink.cloud_id)
+    : undefined;
+  const hasLocalEdits = hasUnpublishedLocalListEdits(
+    list,
+    snap,
+    store.cloudStatus?.uid,
+  );
+  const isCloudOwner = Boolean(
+    cloudLink &&
+      (!cloudLink.owner_uid || cloudLink.owner_uid === store.cloudStatus?.uid),
+  );
 
   return html`
     <div class="cr-internal-page">
@@ -348,11 +498,35 @@ function renderListDetailPage(
             ${CHROME_ICONS.back}
           </button>
           <h1 class="cr-page-title">${displayName}</h1>
+          ${!isImported
+            ? html`
+                <button
+                  type="button"
+                  class="cr-btn ${cloudLink
+                    ? 'cr-btn-tonal'
+                    : 'cr-btn-outline'}"
+                  @click=${() => store.openShareListDialog(list.id)}
+                >
+                  ${cloudLink?.visibility === 'public'
+                    ? CHROME_ICONS.globe
+                    : cloudLink
+                      ? CHROME_ICONS.devices
+                      : CHROME_ICONS.share}
+                  <span>
+                    ${cloudLink?.visibility === 'public'
+                      ? `Public · v${cloudLink.synced_version}`
+                      : cloudLink
+                        ? `Synced · v${cloudLink.synced_version}`
+                        : 'Share & sync'}
+                  </span>
+                </button>
+              `
+            : nothing}
           <button
             type="button"
             class="cr-icon-btn"
-            aria-label="Refresh installed apps & rules"
-            title="Refresh installed apps & rules"
+            aria-label="Refresh rules & check list updates"
+            title="Refresh rules & check list updates"
             ?disabled=${store.blockingRefreshing}
             @click=${() => void store.refreshBlockingPage(true)}
           >
@@ -429,6 +603,117 @@ function renderListDetailPage(
               </div>
             `
           : html`
+              ${cloudLink?.cloud_id
+                ? html`
+                    <div
+                      class="cr-card ${remoteUpdate
+                        ? 'cr-cloud-update-banner'
+                        : ''}"
+                    >
+                      <div class="cr-row" style="flex-wrap:wrap;gap:12px">
+                        <span
+                          class="cr-icon-tile ${remoteUpdate
+                            ? 'blue'
+                            : cloudLink.visibility === 'public'
+                              ? 'emerald'
+                              : 'surface'}"
+                        >
+                          ${remoteUpdate
+                            ? CHROME_ICONS.download
+                            : cloudLink.visibility === 'public'
+                              ? CHROME_ICONS.globe
+                              : CHROME_ICONS.devices}
+                        </span>
+                        <div class="cr-row-body">
+                          <div class="cr-row-title">
+                            ${remoteUpdate
+                              ? `Update v${remoteUpdate.version} is available`
+                              : hasLocalEdits
+                                ? `Unpublished local edits (v${cloudLink.synced_version} on cloud)`
+                                : isCloudOwner
+                                  ? `${
+                                      cloudLink.visibility === 'public'
+                                        ? 'Public on Dorabora'
+                                        : 'Synced across your devices'
+                                    } · v${cloudLink.synced_version}`
+                                  : `Subscribed to ${
+                                      cloudLink.author_name || 'Community'
+                                    } · v${cloudLink.synced_version}`}
+                          </div>
+                          <div
+                            class="cr-row-subtitle"
+                            style="white-space:normal;text-wrap:pretty"
+                          >
+                            ${remoteUpdate
+                              ? `${remoteUpdate.ruleCount} ${
+                                  remoteUpdate.ruleCount === 1
+                                    ? 'rule'
+                                    : 'rules'
+                                } by ${remoteUpdate.authorName}. New rules lock right away; removed rules respect your wait timer.`
+                              : hasLocalEdits
+                                ? 'Publish a new version so your other devices and subscribers can update.'
+                                : cloudLink.visibility === 'public'
+                                  ? `dorabora.web.app/lists/${cloudLink.cloud_id}`
+                                  : 'Available on your other devices under Browse lists > My account.'}
+                          </div>
+                        </div>
+                        <div
+                          style="display:flex;align-items:center;gap:8px;flex-wrap:wrap"
+                        >
+                          ${remoteUpdate
+                            ? html`
+                                <button
+                                  type="button"
+                                  class="cr-btn cr-btn-primary"
+                                  ?disabled=${store.cloudListsBusy}
+                                  @click=${() =>
+                                    store.requestImportOrUpdateCloudList(
+                                      remoteUpdate,
+                                    )}
+                                >
+                                  Update to v${remoteUpdate.version}
+                                </button>
+                              `
+                            : hasLocalEdits
+                              ? html`
+                                  <button
+                                    type="button"
+                                    class="cr-btn cr-btn-primary"
+                                    ?disabled=${store.cloudListsBusy}
+                                    @click=${() =>
+                                      void store.publishQuickListUpdate(
+                                        list.id,
+                                      )}
+                                  >
+                                    ${CHROME_ICONS.upload}
+                                    <span>
+                                      ${store.cloudListsBusy
+                                        ? 'Publishing…'
+                                        : `Publish v${
+                                            cloudLink.synced_version + 1
+                                          }`}
+                                    </span>
+                                  </button>
+                                `
+                              : html`
+                                  <button
+                                    type="button"
+                                    class="cr-btn cr-btn-outline"
+                                    ?disabled=${store.cloudCheckingUpdates}
+                                    @click=${() =>
+                                      void store.checkCloudListUpdates(true)}
+                                  >
+                                    ${store.cloudCheckingUpdates
+                                      ? 'Checking…'
+                                      : 'Check update'}
+                                  </button>
+                                `}
+                        </div>
+                      </div>
+                    </div>
+                  `
+                : nothing}
+
               <div class="cr-card">
                 <div
                   class="cr-row clickable"

@@ -29,8 +29,9 @@ pub use catalog::{
 pub use cosmetics::build_cosmetic_script;
 pub use imported::{parse_and_merge_blocklists, parse_blocklist, suffix_match};
 pub use model::{
-    Bookmark, DownloadEntry, HistoryEntry, PendingAction, PendingKind, ReconcilePlan, RuleList,
-    ScheduleKeys, Snapshot, StoreState, Window, DEFAULT_LIST_ID, SCHEMA_VERSION,
+    Bookmark, CloudBlocklistRef, CloudListLink, DownloadEntry, HistoryEntry, PendingAction,
+    PendingKind, ReconcilePlan, RuleList, ScheduleKeys, SharedListRules, Snapshot, StoreState,
+    Window, DEFAULT_LIST_ID, SCHEMA_VERSION,
 };
 pub use pending::PendingQueue;
 pub use rpc::{CoreRpcRequest, CoreRpcResponse, RpcOutcome};

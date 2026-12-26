@@ -473,6 +473,82 @@ object FirebaseCloud {
         }
     }
 
+    private val validCloudListIdRegex = Regex("^lst_[a-z0-9]{16,32}$")
+
+    fun callCloudListsAsync(
+        context: Context,
+        action: String,
+        payloadJson: String,
+        onDone: (String?, String?) -> Unit,
+    ) {
+        val appCtx = context.applicationContext
+        ioExecutor.execute {
+            runCatching {
+                val api = resolvedApiUrl(appCtx)
+                if (api.isEmpty()) throw IllegalStateException("Cloud API not configured")
+                val payload = if (payloadJson.isBlank()) JSONObject() else JSONObject(payloadJson)
+                val needsAuth = action == "list_mine" || action == "publish_list" || action == "delete_list"
+                val token = fetchIdTokenBlocking(appCtx)
+                if (needsAuth && token.isNullOrBlank()) {
+                    throw IllegalStateException("Sign in with Google in Account to sync or publish lists")
+                }
+
+                val data: JSONObject = when (action) {
+                    "list_public" -> {
+                        val sort = if (payload.optString("sort") == "recent") "recent" else "popular"
+                        val q = payload.optString("q", "").trim().take(80)
+                        val limit = payload.optInt("limit", 30).coerceIn(1, 60)
+                        val qs = buildString {
+                            append("sort=").append(sort).append("&limit=").append(limit)
+                            if (q.isNotEmpty()) append("&q=").append(Uri.encode(q))
+                        }
+                        CloudHttpClient.getJson("$api/v1/lists/public?$qs", token)
+                    }
+                    "list_mine" -> CloudHttpClient.getJson("$api/v1/lists/mine", token)
+                    "get_list" -> {
+                        val id = payload.optString("cloudId", "").trim()
+                        require(validCloudListIdRegex.matches(id)) { "Invalid Dorabora list link or ID" }
+                        CloudHttpClient.getJson("$api/v1/lists/$id", token)
+                    }
+                    "import_list" -> {
+                        val id = payload.optString("cloudId", "").trim()
+                        require(validCloudListIdRegex.matches(id)) { "Invalid Dorabora list link or ID" }
+                        CloudHttpClient.postJson("$api/v1/lists/$id/import", "POST", token, "{}")
+                    }
+                    "publish_list" -> {
+                        CloudHttpClient.postJson("$api/v1/lists", "POST", token, payload.toString())
+                    }
+                    "delete_list" -> {
+                        val id = payload.optString("cloudId", "").trim()
+                        require(validCloudListIdRegex.matches(id)) { "Invalid Dorabora list ID" }
+                        CloudHttpClient.postJson("$api/v1/lists/$id/delete", "POST", token, "{}")
+                    }
+                    "check_updates" -> {
+                        val body = JSONObject()
+                            .put("items", payload.optJSONArray("items") ?: JSONArray())
+                            .toString()
+                        CloudHttpClient.postJson("$api/v1/lists/check-updates", "POST", token, body)
+                    }
+                    else -> throw IllegalArgumentException("Unsupported cloud lists action: $action")
+                }
+                onDone(data.toString(), null)
+            }.onFailure { err ->
+                val msg = if (err is CloudHttpStatusException) {
+                    val code = runCatching { JSONObject(err.body).optString("error") }.getOrDefault("")
+                    when (code) {
+                        "verified_email_required" -> "A verified Google email address is required to publish public lists"
+                        "list_not_found" -> "List not found or private"
+                        "" -> "Cloud lists request failed (HTTP ${err.code})"
+                        else -> code
+                    }
+                } else {
+                    err.message ?: "Cloud lists request failed"
+                }
+                onDone(null, msg)
+            }
+        }
+    }
+
     private fun fetchIdTokenBlocking(context: Context): String? {
         if (!isFirebaseReady(context)) return null
         val user = FirebaseAuth.getInstance().currentUser ?: return null

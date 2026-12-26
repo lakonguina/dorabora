@@ -355,6 +355,18 @@ internal class AndroidUiBridge(
     }
 
     @JavascriptInterface
+    fun cloudListsCall(reqId: String, action: String, payloadJson: String) {
+        FirebaseCloud.callCloudListsAsync(activity, action, payloadJson) { dataJson, err ->
+            val payload = JSONObject().put("reqId", reqId)
+            if (dataJson != null) {
+                payload.put("data", JSONObject(dataJson))
+            }
+            payload.put("error", err ?: JSONObject.NULL)
+            activity.emitUiEvent("cloud-lists-result", payload)
+        }
+    }
+
+    @JavascriptInterface
     fun reportOpenTabsJson(payloadJson: String) {
         activity.handleReportOpenTabs(payloadJson)
     }

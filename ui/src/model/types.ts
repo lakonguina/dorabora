@@ -61,12 +61,76 @@ export interface WindowRule {
   readonly end_min: number;
 }
 
+/** Referenced HTTPS domain blocklist bundled inside a shared Cloud Rule List. */
+export interface CloudBlocklistRef {
+  readonly name: string;
+  readonly url: string;
+}
+
+/** Cross-platform rule payload synced or published via `dorabora-cloud` (`/v1/lists`). */
+export interface SharedListRules {
+  readonly websites: readonly string[];
+  readonly elements: readonly string[];
+  readonly apps: readonly string[];
+  readonly blocklists: readonly CloudBlocklistRef[];
+  readonly window: WindowRule | null;
+  readonly quotaMinutes: number | null;
+  readonly suggestedDelayMinutes: number | null;
+}
+
+/** Cloud sync & subscription metadata persisted on a local `RuleList`. */
+export interface CloudListLink {
+  readonly cloud_id: string;
+  readonly owner_uid: string;
+  readonly author_name: string;
+  readonly description: string;
+  readonly visibility: 'private' | 'public' | string;
+  readonly synced_version: number;
+  readonly updated_at_ms: number;
+  readonly synced_hash: string;
+}
+
+/** Remote shared/public list returned by `dorabora-cloud` (`/v1/lists*`). */
+export interface CloudSharedList {
+  readonly cloudId: string;
+  readonly name: string;
+  readonly description: string;
+  readonly authorName: string;
+  readonly visibility: 'private' | 'public';
+  readonly version: number;
+  readonly contentHash: string;
+  readonly ruleCount: number;
+  readonly counts: {
+    readonly websites: number;
+    readonly elements: number;
+    readonly apps: number;
+    readonly blocklists: number;
+  };
+  readonly importsCount: number;
+  readonly updatedAtMs: number;
+  readonly isOwner: boolean;
+  readonly shareUrl: string;
+  readonly ownerUid?: string;
+  readonly localListId?: string;
+  readonly rules: SharedListRules;
+}
+
+export type CloudListsApiAction =
+  | 'list_public'
+  | 'list_mine'
+  | 'get_list'
+  | 'publish_list'
+  | 'delete_list'
+  | 'import_list'
+  | 'check_updates';
+
 /** Rule list ("playlist") or imported hosts domain blocklist. */
 export interface RuleList {
   readonly id: string;
   readonly name: string;
   readonly is_default: boolean;
   readonly source_url: string | null;
+  readonly cloud?: CloudListLink | null;
 }
 
 /** Cross-platform service grouping apps and web domain for one product. */
@@ -160,6 +224,7 @@ export interface Snapshot {
   readonly list_members: Readonly<Record<string, readonly string[]>>;
   readonly list_delays: Readonly<Record<string, number>>;
   readonly list_import_counts: Readonly<Record<string, number>>;
+  readonly list_local_hashes?: Readonly<Record<string, string>>;
   readonly windows: Readonly<Record<string, WindowRule>>;
   readonly quotas: Readonly<Record<string, number>>;
   readonly usage_seconds: Readonly<Record<string, number>>;
@@ -313,6 +378,12 @@ export type LockActionSpec =
       readonly op: 'list-batch';
       readonly listId: string;
       readonly addFacets: readonly string[];
+    }
+  | {
+      readonly op: 'cloud-list';
+      readonly remote: CloudSharedList;
+      readonly isUpdate: boolean;
+      readonly applySchedule: boolean;
     };
 
 /** Modal schedule/delay/list/confirmation dialog state. */
@@ -355,4 +426,11 @@ export type ModalDialogState =
       readonly title: string;
       readonly folder: string;
       readonly isNew: boolean;
+    }
+  | {
+      readonly kind: 'share-list';
+      readonly listId: string;
+    }
+  | {
+      readonly kind: 'cloud-directory';
     };

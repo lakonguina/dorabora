@@ -11,6 +11,7 @@ import {
   formatFacetLabel,
   isSystemUtilityApp,
 } from '../utils/format.ts';
+import {applyRemoteCloudListToStoreAction} from './cloud_lists_actions.ts';
 
 export async function commitDraftListChangesAction(
   store: StoreController,
@@ -259,6 +260,13 @@ export async function executeConfirmedLockAction(
       }
       store.cancelListRulePicker();
       store.showToast('List saved');
+    } else if (action.op === 'cloud-list') {
+      await applyRemoteCloudListToStoreAction(
+        store,
+        action.remote,
+        action.isUpdate,
+        action.applySchedule,
+      );
     }
   } catch (err) {
     store.showToast(

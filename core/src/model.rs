@@ -52,6 +52,53 @@ impl ScheduleKeys {
     }
 }
 
+/// Referenced HTTPS domain blocklist bundled inside a shared Cloud Rule List.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CloudBlocklistRef {
+    pub name: String,
+    pub url: String,
+}
+
+/// Cross-platform rule payload synced or published via `dorabora-cloud` (`/v1/lists`).
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SharedListRules {
+    #[serde(default)]
+    pub websites: Vec<String>,
+    #[serde(default)]
+    pub elements: Vec<String>,
+    #[serde(default)]
+    pub apps: Vec<String>,
+    #[serde(default)]
+    pub blocklists: Vec<CloudBlocklistRef>,
+    #[serde(default)]
+    pub window: Option<Window>,
+    #[serde(default)]
+    pub quota_minutes: Option<i32>,
+    #[serde(default)]
+    pub suggested_delay_minutes: Option<i64>,
+}
+
+/// Cloud sync & subscription metadata attached to a local [`RuleList`].
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CloudListLink {
+    pub cloud_id: String,
+    #[serde(default)]
+    pub owner_uid: String,
+    #[serde(default)]
+    pub author_name: String,
+    #[serde(default)]
+    pub description: String,
+    #[serde(default)]
+    pub visibility: String,
+    #[serde(default)]
+    pub synced_version: u32,
+    #[serde(default)]
+    pub updated_at_ms: i64,
+    #[serde(default)]
+    pub synced_hash: String,
+}
+
 /// A rule list ("playlist") or an imported domain blocklist.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct RuleList {
@@ -59,6 +106,8 @@ pub struct RuleList {
     pub name: String,
     pub is_default: bool,
     pub source_url: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cloud: Option<CloudListLink>,
 }
 
 impl RuleList {
@@ -310,6 +359,8 @@ pub struct Snapshot {
     pub list_members: BTreeMap<String, Vec<String>>,
     pub list_delays: BTreeMap<String, i64>,
     pub list_import_counts: BTreeMap<String, usize>,
+    #[serde(default)]
+    pub list_local_hashes: BTreeMap<String, String>,
     pub windows: BTreeMap<String, Window>,
     pub quotas: BTreeMap<String, i32>,
     pub usage_seconds: BTreeMap<String, i32>,

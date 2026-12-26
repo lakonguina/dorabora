@@ -40,12 +40,14 @@ internal object CloudHttpClient {
         return false
     }
 
-    fun getJson(urlStr: String, bearer: String): JSONObject {
+    fun getJson(urlStr: String, bearer: String?): JSONObject {
         val conn = (URL(urlStr).openConnection() as HttpURLConnection).apply {
             requestMethod = "GET"
             connectTimeout = 10_000
             readTimeout = 20_000
-            setRequestProperty("Authorization", "Bearer $bearer")
+            if (!bearer.isNullOrBlank()) {
+                setRequestProperty("Authorization", "Bearer $bearer")
+            }
         }
         try {
             val code = conn.responseCode
@@ -60,14 +62,16 @@ internal object CloudHttpClient {
         }
     }
 
-    fun postJson(urlStr: String, method: String, bearer: String, body: String): JSONObject {
+    fun postJson(urlStr: String, method: String, bearer: String?, body: String): JSONObject {
         val conn = (URL(urlStr).openConnection() as HttpURLConnection).apply {
             requestMethod = method
             connectTimeout = 10_000
             readTimeout = 15_000
             doOutput = true
             setRequestProperty("Content-Type", "application/json; charset=utf-8")
-            setRequestProperty("Authorization", "Bearer $bearer")
+            if (!bearer.isNullOrBlank()) {
+                setRequestProperty("Authorization", "Bearer $bearer")
+            }
         }
         try {
             conn.outputStream.use { it.write(body.toByteArray(Charsets.UTF_8)) }

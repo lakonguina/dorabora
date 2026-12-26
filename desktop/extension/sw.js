@@ -18,6 +18,7 @@ import {
   acceptCloudTerms,
   broadcastCloudStatus,
   buildCloudStatus,
+  callCloudListsApi,
   clearCloudAuthStorage,
   fetchCloudStatsOverview,
   pushTelemetryConfigToDaemon,
@@ -254,7 +255,9 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
       }
       const resp = await sendDaemonRpc(payload);
       if (
-        (resp?.status === 'snapshot' || resp?.status === 'created_list') &&
+        (resp?.status === 'snapshot' ||
+          resp?.status === 'created_list' ||
+          resp?.status === 'applied_cloud_list') &&
         resp.snapshot
       ) {
         await applySnapshotState(resp.snapshot);
@@ -409,6 +412,22 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
     if (message.type === 'cloud_get_stats_overview') {
       try {
         const data = await fetchCloudStatsOverview(message.params || {});
+        sendResponse({ ok: true, data });
+      } catch (err) {
+        sendResponse({
+          ok: false,
+          error: err instanceof Error ? err.message : String(err),
+        });
+      }
+      return;
+    }
+
+    if (message.type === 'cloud_lists_call') {
+      try {
+        const data = await callCloudListsApi(
+          String(message.action || ''),
+          message.payload || {},
+        );
         sendResponse({ ok: true, data });
       } catch (err) {
         sendResponse({

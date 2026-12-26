@@ -579,3 +579,114 @@ export async function fetchCloudStatsOverview({
   }
   return json;
 }
+
+const VALID_CLOUD_LIST_ID = /^lst_[a-z0-9]{16,32}$/;
+
+function formatCloudListsError(json, status) {
+  const code = String(json?.error || '');
+  if (code === 'verified_email_required') {
+    return 'A verified Google email address is required to publish public lists';
+  }
+  if (code === 'list_not_found') {
+    return 'List not found or private';
+  }
+  const fieldMsg =
+    json?.details?.formErrors?.[0] ||
+    Object.values(json?.details?.fieldErrors || {}).flat?.()[0];
+  if (typeof fieldMsg === 'string' && fieldMsg) {
+    return fieldMsg;
+  }
+  return code || `Cloud lists request failed (HTTP ${status})`;
+}
+
+export async function callCloudListsApi(action, payload = {}) {
+  const { defaultApiUrl } = await resolveCoreCloudDefaults();
+  const { auth, prefs } = await getCloudState(defaultApiUrl);
+  const api = normalizeCloudApiUrl(prefs.apiUrl, defaultApiUrl);
+
+  const needsAuth =
+    action === 'list_mine' ||
+    action === 'publish_list' ||
+    action === 'delete_list';
+
+  let token = null;
+  if (needsAuth) {
+    if (!auth?.uid) {
+      throw new Error('Sign in with Google in Account to sync or publish lists');
+    }
+    token = await getFreshIdToken();
+    if (!token) {
+      throw new Error('Sign in with Google in Account to sync or publish lists');
+    }
+  } else if (auth?.uid) {
+    token = await getFreshIdToken().catch(() => null);
+  }
+
+  const headers = {};
+  if (token) {
+    headers.authorization = `Bearer ${token}`;
+  }
+
+  let url = '';
+  let method = 'GET';
+  let bodyStr = undefined;
+
+  if (action === 'list_public') {
+    const sort = payload?.sort === 'recent' ? 'recent' : 'popular';
+    const q = String(payload?.q || '').trim().slice(0, 80);
+    const limit = Math.min(60, Math.max(1, Number(payload?.limit || 30)));
+    const qs = new URLSearchParams({ sort, limit: String(limit) });
+    if (q) qs.set('q', q);
+    url = `${api}/v1/lists/public?${qs.toString()}`;
+  } else if (action === 'list_mine') {
+    url = `${api}/v1/lists/mine`;
+  } else if (action === 'get_list') {
+    const id = String(payload?.cloudId || '').trim();
+    if (!VALID_CLOUD_LIST_ID.test(id)) {
+      throw new Error('Invalid Dorabora list link or ID');
+    }
+    url = `${api}/v1/lists/${encodeURIComponent(id)}`;
+  } else if (action === 'import_list') {
+    const id = String(payload?.cloudId || '').trim();
+    if (!VALID_CLOUD_LIST_ID.test(id)) {
+      throw new Error('Invalid Dorabora list link or ID');
+    }
+    method = 'POST';
+    url = `${api}/v1/lists/${encodeURIComponent(id)}/import`;
+    headers['content-type'] = 'application/json';
+    bodyStr = '{}';
+  } else if (action === 'publish_list') {
+    method = 'POST';
+    url = `${api}/v1/lists`;
+    headers['content-type'] = 'application/json';
+    bodyStr = JSON.stringify(payload || {});
+  } else if (action === 'delete_list') {
+    const id = String(payload?.cloudId || '').trim();
+    if (!VALID_CLOUD_LIST_ID.test(id)) {
+      throw new Error('Invalid Dorabora list ID');
+    }
+    method = 'POST';
+    url = `${api}/v1/lists/${encodeURIComponent(id)}/delete`;
+    headers['content-type'] = 'application/json';
+    bodyStr = '{}';
+  } else if (action === 'check_updates') {
+    method = 'POST';
+    url = `${api}/v1/lists/check-updates`;
+    headers['content-type'] = 'application/json';
+    bodyStr = JSON.stringify({ items: Array.isArray(payload?.items) ? payload.items : [] });
+  } else {
+    throw new Error(`Unsupported cloud lists action: ${action}`);
+  }
+
+  const res = await fetch(url, {
+    method,
+    headers,
+    ...(bodyStr !== undefined ? { body: bodyStr } : {}),
+    signal: AbortSignal.timeout(FETCH_TIMEOUT_MS),
+  });
+  const json = await res.json().catch(() => ({}));
+  if (!res.ok || !json?.ok) {
+    throw new Error(formatCloudListsError(json, res.status));
+  }
+  return json;
+}

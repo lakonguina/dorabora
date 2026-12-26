@@ -114,13 +114,23 @@ export async function cloudSignInWithGoogleAction(
     store.applyCloudStatus(status);
     store.showToast('Signed in with Google');
     reportOpenTabsForTelemetry(store);
-    if (
-      status?.signedIn &&
-      ((parseInternalPage(store.activeTab.url) === 'settings' &&
-        store.settingsSubpage === 'account') ||
-        store.blockingTab === 'activity')
-    ) {
-      void loadActivityOverviewAction(store, {flush: true});
+    if (status?.signedIn) {
+      if (store.dialog.kind === 'share-list') {
+        store.cloudListsError = '';
+      }
+      if (
+        store.dialog.kind === 'cloud-directory' &&
+        store.cloudDirectoryTab === 'mine'
+      ) {
+        void store.loadCloudListsDirectory();
+      }
+      if (
+        (parseInternalPage(store.activeTab.url) === 'settings' &&
+          store.settingsSubpage === 'account') ||
+        store.blockingTab === 'activity'
+      ) {
+        void loadActivityOverviewAction(store, {flush: true});
+      }
     }
   } catch (err) {
     store.cloudError = err instanceof Error ? err.message : String(err);
@@ -149,6 +159,7 @@ export async function cloudSignOutAction(
   store.emitChange();
   try {
     const status = await store.bridge.cloudSignOut();
+    store.cloudMyLists = [];
     store.applyCloudStatus(status);
     store.showToast('Signed out');
   } catch (err) {

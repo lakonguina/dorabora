@@ -476,6 +476,30 @@ function renderAccountSettings(
             </div>
           `}
 
+      <button
+        type="button"
+        class="cr-row clickable"
+        style="width:100%;border:0;border-top:1px solid var(--cr-divider);background:transparent;text-align:left;min-block-size:56px"
+        @click=${() =>
+          store.openCloudDirectoryDialog(cloud.signedIn ? 'mine' : 'public')}
+      >
+        <span class="cr-icon-tile surface" aria-hidden="true">
+          ${cloud.signedIn ? CHROME_ICONS.devices : CHROME_ICONS.globe}
+        </span>
+        <div class="cr-row-body">
+          <div class="cr-row-title">Synced &amp; public rule lists</div>
+          <div
+            class="cr-row-subtitle"
+            style="white-space:normal;text-wrap:pretty"
+          >
+            ${cloud.signedIn
+              ? 'Import your saved lists onto this device or browse public community setups.'
+              : 'Browse public community rule lists or sign in to sync your own across devices.'}
+          </div>
+        </div>
+        <span aria-hidden="true">${CHROME_ICONS.chevronRight}</span>
+      </button>
+
       ${store.hostInfo.platform === 'android' &&
       cloud.usageAccessGranted === false
         ? html`

@@ -1020,6 +1020,7 @@ impl Store {
                 name: "My rules".to_string(),
                 is_default: true,
                 source_url: None,
+                cloud: None,
             });
         }
     }
@@ -1032,6 +1033,7 @@ impl Store {
                 name: "My rules".to_string(),
                 is_default: true,
                 source_url: None,
+                cloud: None,
             });
         }
         lists.sort_by(|a, b| {
@@ -1061,6 +1063,7 @@ impl Store {
             name: clean_name,
             is_default: false,
             source_url,
+            cloud: None,
         });
         id
     }
@@ -1230,6 +1233,347 @@ impl Store {
                 .rule_members
                 .insert(ScheduleKeys::import(import_id), parent_list_id.to_string());
         }
+    }
+
+    // -------------------------------------------------------------------------
+    // Cloud & Public Rule Lists (export, link, cross-OS import, safe updates)
+    // -------------------------------------------------------------------------
+
+    /// Computes a deterministic 64-bit FNV-1a hex digest over a [`SharedListRules`] payload.
+    pub fn hash_shared_rules(rules: &crate::model::SharedListRules) -> String {
+        let mut h: u64 = 0xcbf2_9ce4_8422_2325;
+        let mut feed = |s: &str| {
+            for b in s.as_bytes() {
+                h ^= u64::from(*b);
+                h = h.wrapping_mul(0x0100_0000_01b3);
+            }
+            h ^= 0xff;
+            h = h.wrapping_mul(0x0100_0000_01b3);
+        };
+        for w in &rules.websites {
+            feed("w:");
+            feed(w);
+        }
+        for e in &rules.elements {
+            feed("e:");
+            feed(e);
+        }
+        for a in &rules.apps {
+            feed("a:");
+            feed(a);
+        }
+        for b in &rules.blocklists {
+            feed("b:");
+            feed(&b.url);
+        }
+        if let Some(win) = rules.window {
+            feed(&format!("win:{}-{}", win.start_min, win.end_min));
+        }
+        if let Some(q) = rules.quota_minutes {
+            feed(&format!("q:{q}"));
+        }
+        if let Some(d) = rules.suggested_delay_minutes {
+            feed(&format!("d:{d}"));
+        }
+        format!("{h:016x}")
+    }
+
+    /// Exports a local user [`RuleList`] into a platform-neutral [`SharedListRules`] payload.
+    pub fn export_list_rules(
+        &self,
+        list_id: &str,
+    ) -> Option<(RuleList, crate::model::SharedListRules, String)> {
+        let list = self
+            .rule_lists()
+            .into_iter()
+            .find(|l| !l.is_imported() && l.id == list_id)?;
+        let mut websites = Vec::new();
+        let mut elements = Vec::new();
+        let mut apps = Vec::new();
+        let mut blocklists_by_url: BTreeMap<String, crate::model::CloudBlocklistRef> =
+            BTreeMap::new();
+
+        for facet in self.members_of(list_id) {
+            if let Some(w) = facet.strip_prefix("web:") {
+                websites.push(w.to_string());
+            } else if let Some(e) = facet.strip_prefix("elem:") {
+                elements.push(e.to_string());
+            } else if let Some(a) = facet.strip_prefix("app:") {
+                apps.push(a.to_ascii_lowercase());
+            } else if let Some(imp_id) = facet.strip_prefix("import:") {
+                if let Some(imp) = self
+                    .state
+                    .rule_lists
+                    .iter()
+                    .find(|l| l.id == imp_id && l.is_imported())
+                {
+                    if let Some(ref url) = imp.source_url {
+                        blocklists_by_url.entry(url.clone()).or_insert_with(|| {
+                            crate::model::CloudBlocklistRef {
+                                name: imp.name.clone(),
+                                url: url.clone(),
+                            }
+                        });
+                    }
+                }
+            }
+        }
+        websites.sort();
+        websites.dedup();
+        elements.sort();
+        elements.dedup();
+        apps.sort();
+        apps.dedup();
+
+        let list_key = ScheduleKeys::list(list_id);
+        let rules = crate::model::SharedListRules {
+            websites,
+            elements,
+            apps,
+            blocklists: blocklists_by_url.into_values().collect(),
+            window: self.state.windows.get(&list_key).copied(),
+            quota_minutes: self.quota_for(&list_key),
+            suggested_delay_minutes: self.state.list_delays.get(list_id).copied(),
+        };
+        let local_hash = Self::hash_shared_rules(&rules);
+        Some((list, rules, local_hash))
+    }
+
+    /// Computes the local rule hash of `list_id` for zero-latency dirty detection in [`Snapshot`].
+    pub fn compute_list_local_hash(&self, list_id: &str) -> String {
+        self.export_list_rules(list_id)
+            .map(|(_, _, h)| h)
+            .unwrap_or_default()
+    }
+
+    /// Attaches, updates, or clears [`CloudListLink`] metadata on `list_id`.
+    pub fn set_list_cloud_link(
+        &mut self,
+        list_id: &str,
+        mut cloud: Option<crate::model::CloudListLink>,
+        stamp_current_hash: bool,
+    ) {
+        self.ensure_default_list();
+        if stamp_current_hash {
+            if let Some(ref mut link) = cloud {
+                link.synced_hash = self.compute_list_local_hash(list_id);
+            }
+        }
+        for list in &mut self.state.rule_lists {
+            if !list.is_imported() && list.id == list_id {
+                list.cloud = cloud;
+                break;
+            }
+        }
+    }
+
+    /// Translates an application identifier between Desktop (`discord`) and Android (`com.discord`)
+    /// using the built-in cross-platform [`ServiceDef`] catalog when a matching service exists.
+    pub fn translate_app_id_for_platform(
+        &mut self,
+        raw_app: &str,
+        target_platform: &str,
+    ) -> String {
+        let lower = raw_app.trim().to_ascii_lowercase();
+        if lower.is_empty() {
+            return lower;
+        }
+        let services = self.service_defs();
+        let is_android = target_platform.trim().eq_ignore_ascii_case("android");
+        if is_android {
+            if services
+                .iter()
+                .any(|s| s.packages.iter().any(|p| p.eq_ignore_ascii_case(&lower)))
+            {
+                return lower;
+            }
+            for svc in &services {
+                if svc
+                    .linux_apps
+                    .iter()
+                    .any(|a| a.eq_ignore_ascii_case(&lower))
+                {
+                    if let Some(pkg) = svc.packages.first() {
+                        return pkg.to_ascii_lowercase();
+                    }
+                }
+            }
+        } else {
+            if services
+                .iter()
+                .any(|s| s.linux_apps.iter().any(|a| a.eq_ignore_ascii_case(&lower)))
+            {
+                return lower;
+            }
+            for svc in &services {
+                if svc.packages.iter().any(|p| p.eq_ignore_ascii_case(&lower)) {
+                    if let Some(app) = svc.linux_apps.first() {
+                        return app.to_ascii_lowercase();
+                    }
+                }
+            }
+        }
+        lower
+    }
+
+    /// Imports or updates a Cloud Rule List while strictly enforcing Dorabora's self-commitment
+    /// invariant: newly added rules lock immediately, whereas rules removed upstream respect any
+    /// active local unlock wait timer via [`PendingQueue`].
+    pub fn apply_cloud_list(
+        &mut self,
+        mut cloud: crate::model::CloudListLink,
+        name: &str,
+        rules: &crate::model::SharedListRules,
+        target_platform: &str,
+        apply_schedule: bool,
+        apply_suggested_delay: bool,
+    ) -> (String, Vec<crate::model::CloudBlocklistRef>) {
+        self.ensure_default_list();
+        let clean_name = if name.trim().is_empty() {
+            "Imported list"
+        } else {
+            name.trim()
+        };
+
+        let existing_id = self
+            .state
+            .rule_lists
+            .iter()
+            .find(|l| {
+                !l.is_imported()
+                    && l.cloud
+                        .as_ref()
+                        .is_some_and(|c| c.cloud_id == cloud.cloud_id)
+            })
+            .map(|l| l.id.clone());
+
+        let list_id = match existing_id {
+            Some(id) => {
+                if id != DEFAULT_LIST_ID {
+                    self.rename_list(&id, clean_name);
+                }
+                id
+            }
+            None => self.create_list(clean_name, None),
+        };
+
+        let active_before = self.active_facets();
+        let mut desired_facets = BTreeSet::new();
+
+        for raw_web in &rules.websites {
+            let clean = raw_web
+                .trim()
+                .trim_start_matches("https://")
+                .trim_start_matches("http://")
+                .trim_start_matches("www.")
+                .trim_end_matches('/');
+            if clean.is_empty() {
+                continue;
+            }
+            let facet = ScheduleKeys::web(clean);
+            if active_before.contains(&facet) && self.list_id_of(&facet) != list_id {
+                continue;
+            }
+            desired_facets.insert(facet.clone());
+            self.assign_to_list(&facet, &list_id);
+            if clean.contains('/') {
+                self.add_user_rule(clean);
+            } else {
+                self.block_web(clean);
+            }
+        }
+
+        for raw_elem in &rules.elements {
+            let clean = raw_elem.trim();
+            if !clean.contains('|') {
+                continue;
+            }
+            let facet = ScheduleKeys::elem(clean);
+            if active_before.contains(&facet) && self.list_id_of(&facet) != list_id {
+                continue;
+            }
+            desired_facets.insert(facet.clone());
+            self.assign_to_list(&facet, &list_id);
+            self.enable_element(clean);
+        }
+
+        for raw_app in &rules.apps {
+            let mapped = self.translate_app_id_for_platform(raw_app, target_platform);
+            if mapped.is_empty() {
+                continue;
+            }
+            let facet = ScheduleKeys::app(&mapped);
+            if active_before.contains(&facet) && self.list_id_of(&facet) != list_id {
+                continue;
+            }
+            desired_facets.insert(facet.clone());
+            self.assign_to_list(&facet, &list_id);
+            self.block_app(&mapped);
+        }
+
+        let mut missing_blocklists = Vec::new();
+        for bl in &rules.blocklists {
+            let clean_url = bl.url.trim();
+            if clean_url.is_empty() {
+                continue;
+            }
+            let existing_imp = self
+                .state
+                .rule_lists
+                .iter()
+                .find(|l| l.is_imported() && l.source_url.as_deref() == Some(clean_url))
+                .map(|l| l.id.clone());
+            if let Some(imp_id) = existing_imp {
+                let facet = ScheduleKeys::import(&imp_id);
+                self.cancel_imported_list_removal(&imp_id);
+                if self.list_id_of(&facet) == DEFAULT_LIST_ID || self.list_id_of(&facet) == list_id
+                {
+                    self.assign_new_import_to_list(&imp_id, &list_id);
+                }
+                desired_facets.insert(facet);
+            } else {
+                missing_blocklists.push(bl.clone());
+            }
+        }
+
+        // Queue removal of any rules dropped in the new cloud version (honors unlock timer!).
+        for prev_facet in self.members_of(&list_id) {
+            if desired_facets.contains(&prev_facet) {
+                continue;
+            }
+            if let Some(pattern) = prev_facet.strip_prefix("web:") {
+                if self.state.user_rules.contains(pattern) {
+                    self.delete_user_rule(pattern);
+                } else {
+                    self.unblock_web(pattern);
+                }
+            } else if let Some(elem_id) = prev_facet.strip_prefix("elem:") {
+                self.disable_element(elem_id);
+            } else if let Some(app_id) = prev_facet.strip_prefix("app:") {
+                self.unblock_app(app_id);
+            } else if let Some(imp_id) = prev_facet.strip_prefix("import:") {
+                self.remove_imported_list(imp_id);
+            }
+        }
+
+        if apply_schedule {
+            let lk = ScheduleKeys::list(&list_id);
+            self.request_window(&lk, rules.window);
+            self.request_quota(&lk, rules.quota_minutes);
+        }
+        if apply_suggested_delay {
+            if let Some(delay_min) = rules.suggested_delay_minutes {
+                if delay_min > 0 {
+                    self.request_list_delay(&list_id, Some(delay_min));
+                }
+            }
+        }
+
+        if missing_blocklists.is_empty() {
+            cloud.synced_hash = self.compute_list_local_hash(&list_id);
+        }
+        self.set_list_cloud_link(&list_id, Some(cloud), false);
+        (list_id, missing_blocklists)
     }
 
     pub fn active_facets(&self) -> BTreeSet<String> {
@@ -2152,9 +2496,12 @@ impl Store {
             }
         }
         let mut list_import_counts = BTreeMap::new();
+        let mut list_local_hashes = BTreeMap::new();
         for l in &rule_lists {
             if l.is_imported() {
                 list_import_counts.insert(l.id.clone(), self.import_count(&l.id));
+            } else {
+                list_local_hashes.insert(l.id.clone(), self.compute_list_local_hash(&l.id));
             }
         }
 
@@ -2219,6 +2566,7 @@ impl Store {
             list_members,
             list_delays: self.state.list_delays.clone(),
             list_import_counts,
+            list_local_hashes,
             windows: self.state.windows.clone(),
             quotas: self.state.quotas.clone(),
             usage_seconds,
@@ -2302,5 +2650,81 @@ mod list_assignment_tests {
         store.request_list_delay_at(&looser_id, Some(5), 2_000);
         store.assign_to_list("app:com.discord", &looser_id);
         assert_eq!(store.list_id_of("app:com.discord"), custom_id);
+    }
+
+    #[test]
+    fn cloud_list_translates_apps_across_platforms_and_enforces_delay_on_removals() {
+        let mut desktop_store = Store::new();
+        let work_id = desktop_store.create_list("Deep Work", None);
+        desktop_store.assign_to_list("web:youtube.com", &work_id);
+        desktop_store.block_web("youtube.com");
+        desktop_store.assign_to_list("elem:youtube.com|Shorts", &work_id);
+        desktop_store.enable_element("youtube.com|Shorts");
+        desktop_store.assign_to_list("app:discord", &work_id);
+        desktop_store.block_app("discord");
+
+        let (_, exported_v1, hash_v1) = desktop_store
+            .export_list_rules(&work_id)
+            .expect("exports Deep Work");
+        assert_eq!(exported_v1.websites, vec!["youtube.com"]);
+        assert_eq!(exported_v1.apps, vec!["discord"]);
+
+        // Import onto an Android device: `discord` translates to `com.discord`!
+        let mut android_store = Store::new();
+        let link_v1 = crate::model::CloudListLink {
+            cloud_id: "lst_0123456789abcdef0123".into(),
+            owner_uid: "u1".into(),
+            author_name: "Laury".into(),
+            description: "Work focus".into(),
+            visibility: "public".into(),
+            synced_version: 1,
+            updated_at_ms: 10_000,
+            synced_hash: String::new(),
+        };
+        let (android_list_id, missing) = android_store.apply_cloud_list(
+            link_v1,
+            "Deep Work",
+            &exported_v1,
+            "android",
+            true,
+            false,
+        );
+        assert!(missing.is_empty());
+        assert!(android_store.blocked_web().contains("youtube.com"));
+        assert!(android_store.blocked_apps().contains("com.discord"));
+        let snap1 = android_store.snapshot();
+        let synced_list = snap1
+            .rule_lists
+            .iter()
+            .find(|l| l.id == android_list_id)
+            .unwrap();
+        assert_eq!(
+            synced_list.cloud.as_ref().unwrap().synced_hash,
+            snap1.list_local_hashes[&android_list_id]
+        );
+        assert_ne!(hash_v1, "");
+
+        // User activates a 60-minute unlock timer on Android, then pulls v2 where `youtube.com` was removed!
+        android_store.request_delay(60);
+        let mut rules_v2 = exported_v1.clone();
+        rules_v2.websites = vec!["reddit.com".into()];
+        let link_v2 = crate::model::CloudListLink {
+            cloud_id: "lst_0123456789abcdef0123".into(),
+            owner_uid: "u1".into(),
+            author_name: "Laury".into(),
+            description: "Work focus".into(),
+            visibility: "public".into(),
+            synced_version: 2,
+            updated_at_ms: 20_000,
+            synced_hash: String::new(),
+        };
+        android_store.apply_cloud_list(link_v2, "Deep Work", &rules_v2, "android", true, false);
+        // New rule `reddit.com` locks immediately, while removed `youtube.com` enters pending countdown!
+        assert!(android_store.blocked_web().contains("reddit.com"));
+        assert!(android_store.blocked_web().contains("youtube.com"));
+        assert!(android_store
+            .snapshot()
+            .pending_web_removals
+            .contains_key("youtube.com"));
     }
 }
