@@ -69,7 +69,7 @@ internal object ExternalUsageSweeper {
                     out.add(
                         JSONObject()
                             .put("eventId", eventId)
-                            .put("schemaVersion", 2)
+                            .put("schemaVersion", 3)
                             .put("deviceId", devId)
                             .put("platform", "android")
                             .put("kind", "app")
@@ -100,7 +100,6 @@ internal object ExternalUsageSweeper {
         val events = runCatching { usm.queryEvents(sinceMs, nowMs) }.getOrNull()
             ?: return UsageSweepResult(emptyList(), carriedPkg, carriedStartMs)
         val ev = UsageEvents.Event()
-        var lastUnlockEmitMs = 0L
         while (events.hasNextEvent()) {
             events.getNextEvent(ev)
             val pkg = ev.packageName.orEmpty()
@@ -136,36 +135,6 @@ internal object ExternalUsageSweeper {
                 UsageEvents.Event.SCREEN_NON_INTERACTIVE,
                 UsageEvents.Event.KEYGUARD_SHOWN -> {
                     closeAllAt(ts)
-                }
-                UsageEvents.Event.SCREEN_INTERACTIVE,
-                UsageEvents.Event.KEYGUARD_HIDDEN -> {
-                    if (ts >= sinceMs && ts - lastUnlockEmitMs >= 5_000L) {
-                        lastUnlockEmitMs = ts
-                        val unlockSrc = if (ev.eventType == UsageEvents.Event.KEYGUARD_HIDDEN) {
-                            "keyguard_hidden"
-                        } else {
-                            "screen_interactive"
-                        }
-                        val unlockExtra = JSONObject()
-                            .put("unlock", JSONObject().put("source", unlockSrc))
-                        if (nowMs - ts in 0L..60_000L) {
-                            unlockExtra.put("ctx", DeviceContext.snapshot(context))
-                        }
-                        out.add(
-                            JSONObject()
-                                .put("eventId", CloudHttpClient.sha256Hex32("android-unlock|$devId|$ts"))
-                                .put("schemaVersion", 2)
-                                .put("deviceId", devId)
-                                .put("platform", "android")
-                                .put("kind", "unlock")
-                                .put("state", "event")
-                                .put("startedAtMs", ts)
-                                .put("endedAtMs", ts)
-                                .put("durationSec", 0)
-                                .put("timezone", tz)
-                                .put("extra", unlockExtra),
-                        )
-                    }
                 }
             }
         }

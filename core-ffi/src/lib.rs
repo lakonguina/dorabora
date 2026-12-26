@@ -9,17 +9,15 @@ use std::sync::atomic::{AtomicI64, Ordering};
 use std::sync::{Arc, Mutex};
 
 use dorabora_core::telemetry::{
-    rule_change_from_matured, rule_change_from_rpc, ActivityPlatform, ActivitySample,
-    ActivityTracker, InstantEventInput, TelemetryConfig,
+    ActivityPlatform, ActivitySample, ActivityTracker, TelemetryConfig,
 };
 use dorabora_core::{
     blocklist_presets as core_presets, default_services as core_services,
     element_catalog as core_elements, expand_blocklist_sources as core_expand_sources,
     format_delay as core_format_delay, parse_and_merge_blocklists as core_parse_merge_blocklists,
     parse_blocklist as core_parse_blocklist, suffix_match as core_suffix_match, time, url_rules,
-    Bookmark, CoreRpcRequest, CoreRpcResponse, DownloadEntry, ElementRule, PendingKind,
-    ReconcilePlan, RuleList, ServiceDef, Snapshot, Store, StoreState, Window,
-    DELAY_CHOICES_MINUTES,
+    Bookmark, CoreRpcResponse, DownloadEntry, ElementRule, PendingKind, ReconcilePlan, RuleList,
+    ServiceDef, Snapshot, Store, StoreState, Window, DELAY_CHOICES_MINUTES,
 };
 
 uniffi::setup_scaffolding!();
@@ -326,8 +324,8 @@ pub fn normalize_cloud_api_url(raw: String) -> String {
 }
 
 #[uniffi::export]
-pub fn build_stats_overview_query(days: i32, platform: String, state: String) -> String {
-    dorabora_core::cloud::build_stats_overview_query(days, &platform, &state)
+pub fn build_stats_overview_query(days: i32, platform: String) -> String {
+    dorabora_core::cloud::build_stats_overview_query(days, &platform)
 }
 
 #[uniffi::export]
@@ -398,15 +396,6 @@ pub fn delay_choices_minutes() -> Vec<i64> {
     DELAY_CHOICES_MINUTES.to_vec()
 }
 
-/// Extracts a canonical `InstantEventInput` JSON for a mutating domain RPC, or `None` if the RPC
-/// does not change blocking rules (e.g. `get_snapshot`, `add_history`, `tick_usage`).
-#[uniffi::export]
-pub fn rule_change_event_from_rpc_json(request_json: String, timezone: String) -> Option<String> {
-    let req: CoreRpcRequest = serde_json::from_str(&request_json).ok()?;
-    let ev = rule_change_from_rpc(&req, &timezone)?;
-    serde_json::to_string(&ev).ok()
-}
-
 // =============================================================================
 // Thread-safe CoreStore object backed by dorabora_core::Store
 // =============================================================================
@@ -472,18 +461,6 @@ impl CoreStore {
 
     pub fn mature(&self) -> Result<Option<i64>, CoreError> {
         self.mutate(|s| s.mature())
-    }
-
-    /// Matures due pending actions and returns serialized `InstantEventInput` JSON items
-    /// for each matured rule change so Android can record them in `FfiTelemetryTracker`.
-    pub fn mature_with_events_json(&self, timezone: String) -> Result<Vec<String>, CoreError> {
-        self.mutate(|s| {
-            let (_, matured) = s.mature_with_events(time::now_ms());
-            matured
-                .iter()
-                .filter_map(|a| serde_json::to_string(&rule_change_from_matured(a, &timezone)).ok())
-                .collect()
-        })
     }
 
     pub fn is_url_blocked(&self, url: String) -> Result<bool, CoreError> {
@@ -958,21 +935,6 @@ impl FfiTelemetryTracker {
             }
         }
         Ok(emitted as u32)
-    }
-
-    pub fn record_instant_event_json(&self, event_json: String) -> Result<bool, CoreError> {
-        let input: InstantEventInput =
-            serde_json::from_str(&event_json).map_err(|e| CoreError::Serialization {
-                detail: e.to_string(),
-            })?;
-        let mut guard = self.inner.lock().map_err(|_| CoreError::LockPoisoned)?;
-        let accepted = guard.record_instant_event(time::now_ms(), &input);
-        if accepted {
-            if let Some(ref p) = self.queue_path {
-                let _ = guard.save_queue(p);
-            }
-        }
-        Ok(accepted)
     }
 
     pub fn flush_all(&self) -> Result<u32, CoreError> {

@@ -23,7 +23,6 @@ import com.dorabora.core.buildStatsOverviewQuery
 import com.dorabora.core.isAllowedCloudApiUrl
 import com.dorabora.core.normalizeCloudApiUrl
 import com.dorabora.core.requiredTermsVersion
-import com.dorabora.core.ruleChangeEventFromRpcJson
 import com.google.android.libraries.identity.googleid.GetSignInWithGoogleOption
 import com.google.android.libraries.identity.googleid.GoogleIdTokenCredential
 import com.google.firebase.FirebaseApp
@@ -190,12 +189,6 @@ object FirebaseCloud {
         }
     }
 
-    fun openNotificationAccessSettings(activity: Activity) {
-        runCatching {
-            activity.startActivity(Intent(Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS))
-        }
-    }
-
     fun requestDefaultBrowser(activity: Activity) {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
             val rm = activity.getSystemService(RoleManager::class.java)
@@ -233,8 +226,6 @@ object FirebaseCloud {
             .put("lastSyncMs", if (lastSync > 0L) lastSync else JSONObject.NULL)
             .put("lastSyncError", lastSyncError ?: JSONObject.NULL)
             .put("usageAccessGranted", AppUsage.hasPermission(appCtx))
-            .put("notificationAccessGranted", DoraboraNotificationListener.isEnabled(appCtx))
-            .put("locationGranted", DeviceContext.hasLocationPermission(appCtx))
             .put("desktopFocusGranted", true)
             .put("desktopFocusNeedsRelogin", false)
             .put("termsAcceptedVersion", p.getString(KEY_TERMS_ACCEPTED_VERSION, null) ?: JSONObject.NULL)
@@ -400,107 +391,39 @@ object FirebaseCloud {
         val url: String,
         val title: String,
         val incognito: Boolean,
-        val referrerHost: String = "direct",
-        val audible: Boolean = false,
     )
 
     fun recordSample(
         context: Context,
         browserInForeground: Boolean,
         activeTab: TabSampleInfo?,
-        openTabs: List<TabSampleInfo>,
     ) {
         val appCtx = context.applicationContext
         val t = ensureTracker(appCtx) ?: return
         val pm = appCtx.getSystemService(Context.POWER_SERVICE) as? PowerManager
         val isIdle = pm != null && !pm.isInteractive
-        val audibleCount = openTabs.count { it.audible }
 
         // External Android apps are swept exclusively via contiguous `UsageEvents` in `syncBlocking`,
         // so `recordSample` only tracks foreground Dorabora sessions (zero double-counting).
         val sample = JSONObject()
             .put("isUserIdle", isIdle)
             .put("timezone", TimeZone.getDefault().id)
-            .put("context", DeviceContext.snapshot(appCtx, openTabs.size, audibleCount))
         if (browserInForeground) {
-            val selfEntry = JSONObject().put("appId", appCtx.packageName).put("appLabel", "Dorabora")
-            sample.put("activeApp", selfEntry)
-            sample.put("openApps", JSONArray().put(JSONObject(selfEntry.toString())))
+            sample.put(
+                "activeApp",
+                JSONObject().put("appId", appCtx.packageName).put("appLabel", "Dorabora"),
+            )
         }
         if (browserInForeground && activeTab != null && activeTab.url.isNotBlank()) {
-            sample.put("activeTab", tabToJson(activeTab))
+            sample.put(
+                "activeTab",
+                JSONObject()
+                    .put("url", activeTab.url)
+                    .put("title", activeTab.title)
+                    .put("incognito", activeTab.incognito),
+            )
         }
-        val tabsArr = JSONArray()
-        for (tab in openTabs) {
-            tabsArr.put(tabToJson(tab))
-        }
-        sample.put("openTabs", tabsArr)
         ioExecutor.execute { runCatching { t.recordSampleJson(sample.toString()) } }
-    }
-
-    private fun tabToJson(tab: TabSampleInfo): JSONObject = JSONObject()
-        .put("url", tab.url)
-        .put("title", tab.title)
-        .put("incognito", tab.incognito)
-        .put("referrerHost", tab.referrerHost)
-        .put("audible", tab.audible)
-
-    fun recordInstantEventJson(context: Context, eventJson: String) {
-        val appCtx = context.applicationContext
-        val t = ensureTracker(appCtx) ?: return
-        ioExecutor.execute { runCatching { t.recordInstantEventJson(eventJson) } }
-    }
-
-    fun recordRuleChangeFromRpc(context: Context, requestJson: String) {
-        val appCtx = context.applicationContext
-        val evJson = runCatching {
-            ruleChangeEventFromRpcJson(requestJson, TimeZone.getDefault().id)
-        }.getOrNull() ?: return
-        recordInstantEventJson(appCtx, evJson)
-    }
-
-    fun recordBlockHit(context: Context, rawUrl: String, source: String = "android_webview") {
-        val appCtx = context.applicationContext
-        val host = runCatching { Uri.parse(rawUrl).host?.trim()?.lowercase().orEmpty() }
-            .getOrDefault("")
-        if (host.isEmpty()) return
-        val extra = JSONObject()
-            .put("hit", JSONObject().put("source", source).put("target", host))
-            .put("ctx", DeviceContext.snapshot(appCtx))
-        val payload = JSONObject()
-            .put("kind", "block_hit")
-            .put("timezone", TimeZone.getDefault().id)
-            .put("host", host)
-            .put("extra", extra)
-            .put("dedupKey", "hit:$source:$host")
-            .put("dedupWindowMs", 5_000L)
-            .toString()
-        recordInstantEventJson(appCtx, payload)
-    }
-
-    fun recordNotificationEvent(
-        context: Context,
-        pkg: String,
-        appLabel: String,
-        category: String?,
-    ) {
-        val appCtx = context.applicationContext
-        if (pkg.isBlank() || !isTermsAccepted(appCtx)) return
-        val notifMeta = JSONObject()
-        if (!category.isNullOrBlank()) notifMeta.put("category", category)
-        val extra = JSONObject()
-            .put("notif", notifMeta)
-            .put("ctx", DeviceContext.snapshot(appCtx))
-        val payload = JSONObject()
-            .put("kind", "notification")
-            .put("timezone", TimeZone.getDefault().id)
-            .put("appId", pkg)
-            .put("appLabel", appLabel.take(120))
-            .put("extra", extra)
-            .put("dedupKey", "notif:$pkg")
-            .put("dedupWindowMs", 2_000L)
-            .toString()
-        recordInstantEventJson(appCtx, payload)
     }
 
     fun syncNowAsync(context: Context, onDone: ((String) -> Unit)? = null) {
@@ -523,7 +446,6 @@ object FirebaseCloud {
         context: Context,
         days: Int,
         platform: String,
-        state: String,
         flush: Boolean,
         onDone: (String?, String?) -> Unit,
     ) {
@@ -540,7 +462,7 @@ object FirebaseCloud {
                 if (flush) {
                     runCatching { CloudHttpClient.postJson("$api/v1/stats/flush", "POST", token, "{}") }
                 }
-                val qs = buildStatsOverviewQuery(days.coerceIn(1, 90), platform, state)
+                val qs = buildStatsOverviewQuery(days.coerceIn(1, 90), platform)
                 val data = CloudHttpClient.getJson("$api/v1/stats/overview?$qs", token)
                 onDone(data.toString(), null)
             }.onFailure { err ->

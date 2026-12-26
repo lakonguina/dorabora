@@ -1029,9 +1029,6 @@ internal class GeckoTabSession(
 
     private fun emitBlocked(uri: String) {
         val clean = unwrapViewSource(uri)
-        if (!incognito) {
-            host.recordBlockHit(clean)
-        }
         callbacks.onTabStatePatch(
             TabStatePatch(
                 tabId = tabId,

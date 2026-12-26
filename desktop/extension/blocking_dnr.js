@@ -105,42 +105,29 @@ export async function enforceTabUrlCheck(tabId, rawUrl) {
   if (resp?.status === 'url_check' && resp.blocked) {
     try {
       await chrome.tabs.update(tabId, { url: blockedPageUrl(rawUrl) });
-      const u = new URL(rawUrl);
-      const host = u.hostname.toLowerCase().replace(/^www\./, '');
-      if (host) {
-        await sendDaemonRpc({
-          op: 'record_instant_event',
-          event: {
-            kind: 'block_hit',
-            timezone:
-              Intl.DateTimeFormat().resolvedOptions().timeZone || 'UTC',
-            host,
-            extra: { hit: { source: 'chromium_nav', target: host } },
-            dedupKey: `hit:chromium_nav:${host}`,
-            dedupWindowMs: 5000,
-          },
-        });
-      }
     } catch {}
   }
 }
 
 /**
- * Samples active/open Chromium tabs for cross-device telemetry and ticks live
- * daily web usage quotas while the user is active and focused.
+ * Samples strictly the single active foreground Chromium tab for cross-device
+ * telemetry and ticks live daily web usage quotas while the user is focused.
  */
 export async function sampleTelemetryAndQuotaTick() {
   try {
     const idleState = await chrome.idle.queryState(60);
     const isIdle = idleState !== 'active';
-    const allTabs = await chrome.tabs.query({});
     const focusedWin = await chrome.windows
       .getLastFocused({ populate: false })
       .catch(() => null);
     const browserFocused = Boolean(focusedWin?.focused);
-    const activeTabObj = allTabs.find(
-      (t) => t.active && (!focusedWin || t.windowId === focusedWin.id),
-    );
+    const activeTabs = browserFocused
+      ? await chrome.tabs.query({
+          active: true,
+          ...(focusedWin?.id ? { windowId: focusedWin.id } : { lastFocusedWindow: true }),
+        })
+      : [];
+    const activeTabObj = activeTabs[0] || null;
 
     const nowMs = Date.now();
     const { lastQuotaTickAtMs = 0 } =
@@ -178,18 +165,16 @@ export async function sampleTelemetryAndQuotaTick() {
       }
     }
 
-    const toTabSample = (t) => {
-      if (!t?.url || !/^https?:\/\//i.test(t.url)) return null;
-      return {
-        url: t.url,
-        title: String(t.title || '').slice(0, 120),
-        incognito: Boolean(t.incognito),
-        referrerHost: 'direct',
-        audible: Boolean(t.audible),
-      };
-    };
-    const openTabs = allTabs.map(toTabSample).filter(Boolean);
-    const activeTab = toTabSample(activeTabObj);
+    const activeTab =
+      browserFocused &&
+      activeTabObj?.url &&
+      /^https?:\/\//i.test(activeTabObj.url)
+        ? {
+            url: activeTabObj.url,
+            title: String(activeTabObj.title || '').slice(0, 120),
+            incognito: Boolean(activeTabObj.incognito),
+          }
+        : null;
 
     const sampleResp = await sendDaemonRpc({
       op: 'record_telemetry_sample',
@@ -199,9 +184,7 @@ export async function sampleTelemetryAndQuotaTick() {
         activeApp: browserFocused
           ? { appId: 'dorabora', appLabel: 'Dorabora' }
           : null,
-        openApps: [{ appId: 'dorabora', appLabel: 'Dorabora' }],
-        activeTab: browserFocused ? activeTab : null,
-        openTabs,
+        activeTab,
       },
     });
     if (typeof sampleResp?.queued_count === 'number') {

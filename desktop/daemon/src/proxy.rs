@@ -148,16 +148,11 @@ fn handle_client(mut client: TcpStream, state: &Arc<Mutex<DaemonState>>) -> io::
         .map(|mut guard| {
             let (_, matured) = guard.store.mature_with_events(time::now_ms());
             if !matured.is_empty() {
-                guard.record_matured_rule_changes(&matured);
                 let _ = guard.store.save_to_file(&guard.state_path);
             }
-            let is_blocked = guard
+            guard
                 .store
-                .is_host_hard_blocked_in_browser(&host, time::now_minute_of_day());
-            if is_blocked {
-                guard.record_block_hit("daemon_proxy", Some(&host), None);
-            }
-            is_blocked
+                .is_host_hard_blocked_in_browser(&host, time::now_minute_of_day())
         })
         .unwrap_or(false);
 

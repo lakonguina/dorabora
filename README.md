@@ -6,7 +6,7 @@
 
 <p align="center">
   <strong>Block distractions with no way to undo it on impulse.</strong><br />
-  Lock any app, website, or feed in one click on Linux and Android. Free, open-source, and impossible to bypass until your countdown runs out.
+  Lock any app, website, or feed in one click on Windows, macOS, Linux, and Android. Free, open-source, and impossible to bypass until your countdown runs out.
 </p>
 
 <p align="center">
@@ -16,7 +16,7 @@
 </p>
 
 <p align="center">
-  <img src="docs/showcase.gif" width="900" alt="Dorabora blocking social feeds, video games, and adult sites across Linux and Android" />
+  <img src="docs/showcase.gif" width="900" alt="Dorabora blocking social feeds, video games, and adult sites across Windows, macOS, Linux, and Android" />
 </p>
 
 ## Why Dorabora
@@ -24,13 +24,15 @@
 **Standard blockers all share the same flaw.** Browser extensions, Digital Wellbeing, and parental controls all take **five seconds to turn off** the moment willpower drops. Dorabora **locks your rules into the operating system itself**, so **giving in at midnight stops being an option** and **your hours stay yours.**
 
 - **1 click to block. Your wait time to unlock.** Set your rules while clear-headed. Loosening or removing an active rule always enforces the wait time you chose in advance, from 5 minutes to several days.
-- **Impossible to force-stop or uninstall.** Device Owner mode on Android and native background protection on Linux block force-stop, Safe Mode, and package deletion until your timer hits zero.
+- **Impossible to force-stop or uninstall.** Device Owner mode on Android and native background protection on Windows, macOS, and Linux block force-stop, Safe Mode, and package deletion until your timer hits zero.
 - **Cut the feed, keep the tool.** Hide YouTube Shorts, Instagram Reels, recommendation feeds, and 18+ settings while keeping search, tutorials, and direct messages working normally.
 - **100% free and open-source.** No subscription, no paywall, and no ads. Blocking works out of the box with optional account sync across PC and phone, and every line of code is auditable on GitHub.
 
 ## Install
 
 - **Android**: 1-click browser USB installer (activates Device Owner without wiping your photos, chats, contacts, or banking apps) or QR code setup at [dorabora.web.app](https://dorabora.web.app).
+- **Windows**: 1-click PowerShell setup (`irm https://dorabora.web.app/install.ps1 | iex`) or `.exe` installer at [dorabora.web.app](https://dorabora.web.app).
+- **macOS**: 1-click Terminal setup (`curl -fsSL https://dorabora.web.app/install.sh | bash`) or Apple Silicon and Intel `.dmg` builds at [dorabora.web.app](https://dorabora.web.app).
 - **Linux**: `.deb` and `.AppImage` installers at [dorabora.web.app](https://dorabora.web.app) or [GitHub Releases](https://github.com/lakonguina/dorabora/releases/latest).
 - **Uninstall**: Public step-by-step removal guide at [dorabora.web.app/uninstall](https://dorabora.web.app/uninstall).
 

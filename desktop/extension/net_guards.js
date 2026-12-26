@@ -110,19 +110,22 @@ export function normalizeCloudApiUrl(raw, fallback = DEFAULT_CLOUD_API_URL) {
 export function buildStatsOverviewQuery({
   days = 7,
   platform = 'all',
-  state = 'active',
 } = {}) {
   const numDays = Number(days);
   const clampedDays = Number.isFinite(numDays)
-    ? Math.min(365, Math.max(1, Math.round(numDays)))
+    ? Math.min(90, Math.max(1, Math.round(numDays)))
     : 7;
   const normPlatform =
-    platform === 'linux' || platform === 'android' ? platform : 'all';
-  const normState = state === 'all' ? 'all' : 'active';
+    platform === 'pc' ||
+    platform === 'linux' ||
+    platform === 'macos' ||
+    platform === 'windows' ||
+    platform === 'android'
+      ? platform
+      : 'all';
   return new URLSearchParams({
     days: String(clampedDays),
     platform: normPlatform,
-    state: normState,
   }).toString();
 }
 

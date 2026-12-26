@@ -31,7 +31,6 @@ internal class AndroidUiBridge(
     @JavascriptInterface
     fun dispatchRpc(requestJson: String): String = runCatching {
         val out = store.core.dispatchRpc(requestJson)
-        FirebaseCloud.recordRuleChangeFromRpc(appContext, requestJson)
         if (out.mutated) {
             mainHandler.post { ElementHider.sync(store) }
             PolicyManager.reconcileAsync(appContext)
@@ -98,12 +97,6 @@ internal class AndroidUiBridge(
             val cleanName = name.trim().ifEmpty { "Imported list" }
             val parentList = targetListId.trim().ifEmpty { null }
             val responseJson = store.core.importBlocklistTexts(cleanName, trimmedUrl, chunks, parentList)
-            val syntheticRpc = JSONObject()
-                .put("op", "create_list")
-                .put("name", cleanName)
-                .put("source_url", trimmedUrl)
-                .toString()
-            FirebaseCloud.recordRuleChangeFromRpc(appContext, syntheticRpc)
             mainHandler.post { ElementHider.sync(store) }
             PolicyManager.reconcileAsync(appContext)
             responseJson
@@ -321,42 +314,6 @@ internal class AndroidUiBridge(
     }
 
     @JavascriptInterface
-    fun openNotificationAccessSettings() {
-        mainHandler.post {
-            FirebaseCloud.openNotificationAccessSettings(activity)
-        }
-    }
-
-    @JavascriptInterface
-    fun requestLocationPermission() {
-        mainHandler.post {
-            activity.ensureAndroidPermissions(
-                arrayOf(android.Manifest.permission.ACCESS_COARSE_LOCATION),
-            ) { granted ->
-                if (
-                    !granted &&
-                    !DeviceContext.hasLocationPermission(activity) &&
-                    !activity.shouldShowRequestPermissionRationale(
-                        android.Manifest.permission.ACCESS_COARSE_LOCATION,
-                    )
-                ) {
-                    runCatching {
-                        val intent = Intent(
-                            android.provider.Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
-                            Uri.parse("package:${activity.packageName}"),
-                        )
-                        activity.startActivity(intent)
-                    }
-                }
-                activity.emitUiEvent(
-                    "cloud-status",
-                    JSONObject(FirebaseCloud.getStatusJson(activity)),
-                )
-            }
-        }
-    }
-
-    @JavascriptInterface
     fun setDefaultBrowser() {
         mainHandler.post {
             FirebaseCloud.requestDefaultBrowser(activity)
@@ -387,8 +344,8 @@ internal class AndroidUiBridge(
     }
 
     @JavascriptInterface
-    fun cloudGetStatsOverview(days: Int, platform: String, state: String, flush: Boolean) {
-        FirebaseCloud.getStatsOverviewAsync(activity, days, platform, state, flush) { dataJson, err ->
+    fun cloudGetStatsOverview(days: Int, platform: String, flush: Boolean) {
+        FirebaseCloud.getStatsOverviewAsync(activity, days, platform, flush) { dataJson, err ->
             val payload = JSONObject()
             if (dataJson != null) {
                 payload.put("data", JSONObject(dataJson))

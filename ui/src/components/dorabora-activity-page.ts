@@ -288,28 +288,14 @@ export function renderActivityDashboard(
         @change=${(e: Event) => {
           store.activityPlatform = (e.target as HTMLSelectElement).value as
             | 'all'
-            | 'linux'
+            | 'pc'
             | 'android';
           void store.loadActivityOverview();
         }}
       >
         <option value="all" ?selected=${store.activityPlatform === 'all'}>All devices</option>
-        <option value="linux" ?selected=${store.activityPlatform === 'linux'}>PC</option>
+        <option value="pc" ?selected=${store.activityPlatform === 'pc'}>Computer</option>
         <option value="android" ?selected=${store.activityPlatform === 'android'}>Android</option>
-      </select>
-      <select
-        class="cr-perm-select"
-        aria-label="Activity state"
-        .value=${store.activityState}
-        @change=${(e: Event) => {
-          store.activityState = (e.target as HTMLSelectElement).value as
-            | 'active'
-            | 'all';
-          void store.loadActivityOverview();
-        }}
-      >
-        <option value="active" ?selected=${store.activityState === 'active'}>Active focus</option>
-        <option value="all" ?selected=${store.activityState === 'all'}>Active + open</option>
       </select>
       ${options?.showEmail && cloud?.email
         ? html`<span style="margin-left:auto;font-size:12px;color:var(--cr-on-surface-variant)">

@@ -1,5 +1,6 @@
-//! Discovers installed launchable Linux desktop applications and their XDG icons from `.desktop`
-//! entries, mirroring Android's `PackageManager` app & icon resolution.
+//! Discovers installed launchable desktop applications across Linux (`.desktop`),
+//! macOS (`/Applications/*.app`), and Windows (Start Menu & Program Files),
+//! mirroring Android's `PackageManager` app & icon resolution.
 
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
@@ -21,8 +22,11 @@ pub struct InstalledApp {
 const IGNORED_BINARIES: &[&str] = &[
     "dorabora",
     "dorabora_daemon",
+    "dorabora_nmh",
     "dorabora-desktop",
     "electron",
+    "uninstall",
+    "unins000",
     "sh",
     "bash",
     "dash",
@@ -409,36 +413,219 @@ pub fn parse_desktop_entry(contents: &str) -> Option<(InstalledApp, Option<Strin
     ))
 }
 
-/// Scans standard XDG application folders and returns launchable apps sorted by label.
-pub fn discover_installed_apps() -> Vec<InstalledApp> {
-    let icon_dirs = build_icon_search_dirs();
+/// Extracts `(app_id, label)` from a macOS `Contents/Info.plist` XML file.
+pub fn parse_macos_info_plist(plist_xml: &str, fallback_stem: &str) -> Option<(String, String)> {
+    fn extract_plist_string(xml: &str, key: &str) -> Option<String> {
+        let needle = format!("<key>{key}</key>");
+        let idx = xml.find(&needle)?;
+        let rest = &xml[idx + needle.len()..];
+        let s_open = rest.find("<string>")?;
+        let next_key = rest.find("<key>").unwrap_or(usize::MAX);
+        if s_open > next_key {
+            return None;
+        }
+        let after_open = &rest[s_open + "<string>".len()..];
+        let s_close = after_open.find("</string>")?;
+        let val = after_open[..s_close].trim();
+        (!val.is_empty()).then(|| val.to_string())
+    }
+
+    let exec = extract_plist_string(plist_xml, "CFBundleExecutable")
+        .unwrap_or_else(|| fallback_stem.to_string());
+    let app_id = exec.trim().to_ascii_lowercase();
+    if app_id.is_empty() || IGNORED_BINARIES.contains(&app_id.as_str()) {
+        return None;
+    }
+    let label = extract_plist_string(plist_xml, "CFBundleDisplayName")
+        .or_else(|| extract_plist_string(plist_xml, "CFBundleName"))
+        .unwrap_or_else(|| fallback_stem.to_string());
+    Some((app_id, label))
+}
+
+/// Normalizes a Windows Start Menu `.lnk` or `.exe` stem into `(app_id, label)`,
+/// skipping uninstallers, setup wizards, documentation links, and Dorabora itself.
+pub fn normalize_windows_app_stem(raw_stem: &str) -> Option<(String, String)> {
+    let label = raw_stem.trim();
+    if label.is_empty() {
+        return None;
+    }
+    let lower = label.to_ascii_lowercase();
+    if IGNORED_BINARIES.contains(&lower.as_str())
+        || lower.contains("uninstall")
+        || lower.starts_with("unins0")
+        || lower.contains("readme")
+        || lower.contains("help")
+        || lower.contains("website")
+        || lower.contains("updater")
+        || lower.contains("crashhandler")
+    {
+        return None;
+    }
+    let compact_id: String = lower
+        .chars()
+        .filter(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_'))
+        .collect();
+    if compact_id.is_empty() || IGNORED_BINARIES.contains(&compact_id.as_str()) {
+        return None;
+    }
+    Some((compact_id, label.to_string()))
+}
+
+#[cfg(target_os = "macos")]
+fn discover_macos_apps() -> Vec<InstalledApp> {
+    let mut dirs = vec![
+        PathBuf::from("/Applications"),
+        PathBuf::from("/System/Applications"),
+    ];
+    if let Ok(home) = env::var("HOME") {
+        dirs.push(PathBuf::from(home).join("Applications"));
+    }
     let mut by_id: BTreeMap<String, InstalledApp> = BTreeMap::new();
-    for dir in xdg_application_dirs() {
+    for dir in dirs {
         let Ok(entries) = fs::read_dir(&dir) else {
             continue;
         };
         for entry in entries.flatten() {
             let path = entry.path();
-            if path.extension().and_then(|s| s.to_str()) != Some("desktop") {
+            if path.extension().and_then(|s| s.to_str()) != Some("app") {
                 continue;
             }
-            let Ok(contents) = fs::read_to_string(&path) else {
+            let Some(stem) = path.file_stem().and_then(|s| s.to_str()) else {
                 continue;
             };
-            if let Some((mut app, raw_icon)) = parse_desktop_entry(&contents) {
-                if by_id.contains_key(&app.app_id) {
-                    continue;
-                }
-                if let Some(icon_name) = raw_icon {
-                    app.icon_path = resolve_desktop_icon(&icon_name, &icon_dirs);
-                }
-                by_id.insert(app.app_id.clone(), app);
+            let plist_path = path.join("Contents/Info.plist");
+            let parsed = fs::read_to_string(&plist_path)
+                .ok()
+                .and_then(|xml| parse_macos_info_plist(&xml, stem))
+                .or_else(|| {
+                    let lower = stem.trim().to_ascii_lowercase();
+                    (!lower.is_empty() && !IGNORED_BINARIES.contains(&lower.as_str()))
+                        .then(|| (lower, stem.to_string()))
+                });
+            let Some((app_id, label)) = parsed else {
+                continue;
+            };
+            if by_id.contains_key(&app_id) {
+                continue;
             }
+            let res_dir = path.join("Contents/Resources");
+            let icon_path = fs::read_dir(&res_dir).ok().and_then(|it| {
+                it.flatten()
+                    .map(|e| e.path())
+                    .find(|p| is_supported_icon_file(p))
+                    .and_then(|p| p.to_str().map(String::from))
+            });
+            by_id.insert(
+                app_id.clone(),
+                InstalledApp {
+                    app_id,
+                    label,
+                    icon_path,
+                },
+            );
         }
     }
     let mut list: Vec<InstalledApp> = by_id.into_values().collect();
     list.sort_by_key(|a| a.label.to_lowercase());
     list
+}
+
+#[cfg(target_os = "windows")]
+fn discover_windows_apps() -> Vec<InstalledApp> {
+    fn collect_shortcuts(dir: &Path, depth: usize, out: &mut BTreeMap<String, InstalledApp>) {
+        if depth > 3 {
+            return;
+        }
+        let Ok(entries) = fs::read_dir(dir) else {
+            return;
+        };
+        for entry in entries.flatten() {
+            let path = entry.path();
+            if path.is_dir() {
+                collect_shortcuts(&path, depth + 1, out);
+                continue;
+            }
+            let ext = path
+                .extension()
+                .and_then(|s| s.to_str())
+                .map(|s| s.to_ascii_lowercase());
+            if !matches!(ext.as_deref(), Some("lnk" | "exe")) {
+                continue;
+            }
+            let Some(stem) = path.file_stem().and_then(|s| s.to_str()) else {
+                continue;
+            };
+            let Some((app_id, label)) = normalize_windows_app_stem(stem) else {
+                continue;
+            };
+            out.entry(app_id.clone()).or_insert(InstalledApp {
+                app_id,
+                label,
+                icon_path: None,
+            });
+        }
+    }
+
+    let mut roots = Vec::new();
+    if let Ok(pd) = env::var("ProgramData") {
+        roots.push(PathBuf::from(pd).join("Microsoft\\Windows\\Start Menu\\Programs"));
+    }
+    if let Ok(ad) = env::var("APPDATA") {
+        roots.push(PathBuf::from(ad).join("Microsoft\\Windows\\Start Menu\\Programs"));
+    }
+    if let Ok(lad) = env::var("LOCALAPPDATA") {
+        roots.push(PathBuf::from(lad).join("Programs"));
+    }
+    let mut by_id: BTreeMap<String, InstalledApp> = BTreeMap::new();
+    for root in roots {
+        collect_shortcuts(&root, 0, &mut by_id);
+    }
+    let mut list: Vec<InstalledApp> = by_id.into_values().collect();
+    list.sort_by_key(|a| a.label.to_lowercase());
+    list
+}
+
+/// Scans standard OS application folders and returns launchable apps sorted by label.
+pub fn discover_installed_apps() -> Vec<InstalledApp> {
+    #[cfg(target_os = "macos")]
+    {
+        discover_macos_apps()
+    }
+    #[cfg(target_os = "windows")]
+    {
+        discover_windows_apps()
+    }
+    #[cfg(not(any(target_os = "macos", target_os = "windows")))]
+    {
+        let icon_dirs = build_icon_search_dirs();
+        let mut by_id: BTreeMap<String, InstalledApp> = BTreeMap::new();
+        for dir in xdg_application_dirs() {
+            let Ok(entries) = fs::read_dir(&dir) else {
+                continue;
+            };
+            for entry in entries.flatten() {
+                let path = entry.path();
+                if path.extension().and_then(|s| s.to_str()) != Some("desktop") {
+                    continue;
+                }
+                let Ok(contents) = fs::read_to_string(&path) else {
+                    continue;
+                };
+                if let Some((mut app, raw_icon)) = parse_desktop_entry(&contents) {
+                    if by_id.contains_key(&app.app_id) {
+                        continue;
+                    }
+                    if let Some(icon_name) = raw_icon {
+                        app.icon_path = resolve_desktop_icon(&icon_name, &icon_dirs);
+                    }
+                    by_id.insert(app.app_id.clone(), app);
+                }
+            }
+        }
+        let mut list: Vec<InstalledApp> = by_id.into_values().collect();
+        list.sort_by_key(|a| a.label.to_lowercase());
+        list
+    }
 }
 
 #[cfg(test)]
@@ -492,5 +679,29 @@ Type=Application
 NoDisplay=true
 ";
         assert_eq!(parse_desktop_entry(hidden), None);
+    }
+
+    #[test]
+    fn parses_macos_plist_and_windows_shortcut_stems() {
+        let plist = r#"<?xml version="1.0" encoding="UTF-8"?>
+<plist version="1.0"><dict>
+  <key>CFBundleDisplayName</key><string>Discord</string>
+  <key>CFBundleExecutable</key><string>Discord</string>
+</dict></plist>"#;
+        assert_eq!(
+            parse_macos_info_plist(plist, "Discord"),
+            Some(("discord".into(), "Discord".into()))
+        );
+        assert_eq!(
+            parse_macos_info_plist(plist.replace("Discord", "Dorabora").as_str(), "Dorabora"),
+            None
+        );
+
+        assert_eq!(
+            normalize_windows_app_stem("Steam"),
+            Some(("steam".into(), "Steam".into()))
+        );
+        assert_eq!(normalize_windows_app_stem("Uninstall Steam"), None);
+        assert_eq!(normalize_windows_app_stem("Dorabora"), None);
     }
 }

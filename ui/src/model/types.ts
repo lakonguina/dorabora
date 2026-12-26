@@ -225,8 +225,6 @@ export interface CloudAccountStatus {
   readonly lastSyncMs: number | null;
   readonly lastSyncError: string | null;
   readonly usageAccessGranted?: boolean;
-  readonly notificationAccessGranted?: boolean;
-  readonly locationGranted?: boolean;
   readonly desktopFocusGranted?: boolean;
   readonly desktopFocusNeedsRelogin?: boolean;
   readonly termsAcceptedVersion?: string | null;
@@ -274,22 +272,13 @@ export interface CloudActivityOverview {
   }[];
 }
 
-/** Live open/active browser tabs reported to the Rust activity tracker. */
+/** Active foreground browser tab reported to the Rust activity tracker. */
 export interface OpenTabsTelemetryPayload {
   readonly activeTab: {
     readonly url: string;
     readonly title: string;
     readonly incognito: boolean;
-    readonly referrerHost?: string;
-    readonly audible?: boolean;
   } | null;
-  readonly openTabs: readonly {
-    readonly url: string;
-    readonly title: string;
-    readonly incognito: boolean;
-    readonly referrerHost?: string;
-    readonly audible?: boolean;
-  }[];
 }
 
 /** Anchor coordinates for the Back/Forward tab navigation history popover. */

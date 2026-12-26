@@ -1,11 +1,15 @@
-//! Platform enforcement port (`PlatformEnforcer`) and Linux adapter (`LinuxEnforcer`).
+//! Cross-platform enforcement port (`PlatformEnforcer`) and native OS adapter (`LinuxEnforcer`)
+//! supporting Linux (`nftables` + `chattr +i` + `/etc/hosts` + `/proc` `SIGTERM`),
+//! macOS (`chflags uchg` + `/etc/hosts` + `mDNSResponder` flush + `SIGTERM`), and
+//! Windows (`attrib +R` + `drivers\etc\hosts` + `ipconfig /flushdns` + `taskkill`).
 
 use std::collections::{BTreeSet, HashSet};
 use std::fs;
 use std::io::{self, Write};
 use std::net::UdpSocket;
+#[cfg(unix)]
 use std::os::unix::fs::PermissionsExt;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::Arc;
 use std::time::Duration;
@@ -13,7 +17,8 @@ use std::time::Duration;
 use dorabora_core::ReconcilePlan;
 
 use crate::dns::{parse_question, DnsFilterHandle};
-use crate::usage::collect_pid_names;
+use crate::hide_console_window;
+use crate::usage::collect_running_pids;
 
 /// OS-specific adapter that pushes a declarative `ReconcilePlan` onto the host machine.
 pub trait PlatformEnforcer: Send {
@@ -37,8 +42,34 @@ const NFT_TABLE: &str = "dorabora";
 /// `getaddrinfo()` instant while `DnsFilterHandle` enforces 600,000+ domains in `O(labels)`.
 const MAX_HOSTS_FILE_DOMAINS: usize = 5_000;
 
-/// System files locked with ext4 immutability (`chattr +i`) while the daemon runs in production
-/// and uninstall is not authorized. Unlocked cleanly before legitimate upgrades or authorized uninstalls.
+/// System files locked with OS immutability (`chattr +i` on Linux, `chflags uchg` on macOS,
+/// `attrib +R` on Windows) while the daemon runs in production and uninstall is not authorized.
+pub fn protected_system_paths() -> &'static [&'static str] {
+    #[cfg(target_os = "macos")]
+    {
+        &[
+            "/usr/local/bin/dorabora_daemon",
+            "/usr/local/bin/dorabora_nmh",
+            "/Library/LaunchDaemons/com.dorabora.daemon.plist",
+            "/Library/Google/Chrome/NativeMessagingHosts/com.dorabora.daemon.json",
+            "/Library/Application Support/Chromium/NativeMessagingHosts/com.dorabora.daemon.json",
+            "/Library/Managed Preferences/org.chromium.Chromium.plist",
+        ]
+    }
+    #[cfg(target_os = "windows")]
+    {
+        &[
+            r"C:\Program Files\Dorabora\dorabora_daemon.exe",
+            r"C:\Program Files\Dorabora\dorabora_nmh.exe",
+            r"C:\Program Files\Dorabora\com.dorabora.daemon.json",
+        ]
+    }
+    #[cfg(not(any(target_os = "macos", target_os = "windows")))]
+    {
+        PROTECTED_SYSTEM_PATHS
+    }
+}
+
 pub const PROTECTED_SYSTEM_PATHS: &[&str] = &[
     "/usr/bin/dorabora_daemon",
     "/usr/bin/dorabora_nmh",
@@ -52,24 +83,127 @@ pub const PROTECTED_SYSTEM_PATHS: &[&str] = &[
     "/etc/opt/chrome/native-messaging-hosts/com.dorabora.daemon.json",
 ];
 
-fn set_path_immutable(path: &std::path::Path, immutable: bool) {
+fn set_path_immutable(path: &Path, immutable: bool) {
     if !path.exists() {
         return;
     }
-    let flag = if immutable { "+i" } else { "-i" };
-    let _ = Command::new("chattr")
-        .arg(flag)
-        .arg(path)
-        .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .status();
+    #[cfg(target_os = "linux")]
+    {
+        let flag = if immutable { "+i" } else { "-i" };
+        let _ = Command::new("chattr")
+            .arg(flag)
+            .arg(path)
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .status();
+    }
+    #[cfg(target_os = "macos")]
+    {
+        let flag = if immutable { "uchg" } else { "nouchg" };
+        let _ = Command::new("/usr/bin/chflags")
+            .arg(flag)
+            .arg(path)
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .status();
+    }
+    #[cfg(target_os = "windows")]
+    {
+        let flag = if immutable { "+R" } else { "-R" };
+        let mut cmd = Command::new("attrib");
+        let _ = hide_console_window(&mut cmd)
+            .arg(flag)
+            .arg(path)
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .status();
+    }
 }
 
-/// Applies or removes the ext4 immutable attribute (`chattr +i`/`-i`) on Dorabora's critical
-/// daemon/service/prerm files so impulsive deletion or edits fail even under normal `rm`/`apt`.
+/// Applies or removes OS file immutability on Dorabora's critical daemon/service/policy files.
 pub fn set_system_files_immutable(immutable: bool) {
-    for raw in PROTECTED_SYSTEM_PATHS {
-        set_path_immutable(std::path::Path::new(raw), immutable);
+    for raw in protected_system_paths() {
+        set_path_immutable(Path::new(raw), immutable);
+    }
+}
+
+fn is_system_hosts_path(path: &Path) -> bool {
+    #[cfg(windows)]
+    {
+        path.to_string_lossy()
+            .to_ascii_lowercase()
+            .ends_with(r"\drivers\etc\hosts")
+    }
+    #[cfg(not(windows))]
+    {
+        path.as_os_str() == "/etc/hosts"
+    }
+}
+
+fn is_system_daemon_flag_path(path: &Path) -> bool {
+    #[cfg(target_os = "macos")]
+    {
+        path.starts_with("/Library/Application Support/Dorabora")
+    }
+    #[cfg(target_os = "windows")]
+    {
+        path.to_string_lossy()
+            .to_ascii_lowercase()
+            .contains(r"programdata\dorabora")
+    }
+    #[cfg(not(any(target_os = "macos", target_os = "windows")))]
+    {
+        path.starts_with("/var/lib/dorabora")
+    }
+}
+
+fn flush_os_dns_cache() {
+    let _ = &hide_console_window;
+    #[cfg(target_os = "macos")]
+    {
+        let _ = Command::new("/usr/bin/dscacheutil")
+            .arg("-flushcache")
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .status();
+        let _ = Command::new("/usr/bin/killall")
+            .args(["-HUP", "mDNSResponder"])
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .status();
+    }
+    #[cfg(target_os = "windows")]
+    {
+        let mut cmd = Command::new("ipconfig");
+        let _ = hide_console_window(&mut cmd)
+            .arg("/flushdns")
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .status();
+    }
+}
+
+fn terminate_process(pid: u32) -> bool {
+    #[cfg(windows)]
+    {
+        let mut cmd = Command::new("taskkill");
+        hide_console_window(&mut cmd)
+            .args(["/PID", &pid.to_string(), "/T", "/F"])
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .status()
+            .map(|s| s.success())
+            .unwrap_or(false)
+    }
+    #[cfg(not(windows))]
+    {
+        Command::new("kill")
+            .args(["-TERM", &pid.to_string()])
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .status()
+            .map(|s| s.success())
+            .unwrap_or(false)
     }
 }
 
@@ -140,23 +274,7 @@ impl LinuxEnforcer {
             })
             .collect();
         let mut pids = Vec::new();
-        let Ok(entries) = fs::read_dir("/proc") else {
-            return pids;
-        };
-        let self_pid = std::process::id();
-        let mut names = HashSet::new();
-        for entry in entries.flatten() {
-            let Ok(name) = entry.file_name().into_string() else {
-                continue;
-            };
-            let Ok(pid) = name.parse::<u32>() else {
-                continue;
-            };
-            if pid == self_pid {
-                continue;
-            }
-            names.clear();
-            collect_pid_names(&entry.path(), &mut names);
+        for (pid, names) in collect_running_pids() {
             if let Some(matched_app) = names.iter().find(|n| needles.contains(*n)) {
                 pids.push((pid, matched_app.clone()));
             }
@@ -208,13 +326,14 @@ impl LinuxEnforcer {
             kept.push_str(HOSTS_END);
             kept.push('\n');
         }
-        let is_system_hosts = path.as_os_str() == "/etc/hosts";
+        let is_system_hosts = is_system_hosts_path(path);
         if is_system_hosts {
             set_path_immutable(path, false);
         }
-        // Atomic write via sibling temp file (0644) to avoid transient empty `/etc/hosts` reads.
+        // Atomic write via sibling temp file (0644) to avoid transient empty hosts reads.
         let tmp_path = path.with_file_name(".dorabora-hosts.tmp");
         let write_result = if fs::write(&tmp_path, &kept).is_ok() {
+            #[cfg(unix)]
             let _ = fs::set_permissions(&tmp_path, fs::Permissions::from_mode(0o644));
             if fs::rename(&tmp_path, path).is_ok() {
                 Ok(domains.len())
@@ -225,8 +344,11 @@ impl LinuxEnforcer {
         } else {
             fs::write(path, kept).map(|()| domains.len())
         };
-        if is_system_hosts && !domains.is_empty() {
-            set_path_immutable(path, true);
+        if is_system_hosts {
+            flush_os_dns_cache();
+            if !domains.is_empty() {
+                set_path_immutable(path, true);
+            }
         }
         write_result
     }
@@ -333,7 +455,7 @@ impl PlatformEnforcer for LinuxEnforcer {
             && self
                 .uninstall_flag_path
                 .as_ref()
-                .is_some_and(|p| p.starts_with("/var/lib/dorabora"));
+                .is_some_and(|p| is_system_daemon_flag_path(p));
 
         if let Some(ref flag_path) = self.uninstall_flag_path {
             if plan.uninstall_authorized {
@@ -353,7 +475,7 @@ impl PlatformEnforcer for LinuxEnforcer {
                 set_system_files_immutable(false);
                 self.system_files_locked = false;
                 if let Some(ref hosts) = self.hosts_path {
-                    if hosts.as_os_str() == "/etc/hosts" {
+                    if is_system_hosts_path(hosts) {
                         let _ = Self::update_hosts_file(hosts, &BTreeSet::new());
                         set_path_immutable(hosts, false);
                     }
@@ -380,15 +502,10 @@ impl PlatformEnforcer for LinuxEnforcer {
         let mut killed_apps = Vec::new();
         if !self.dry_run {
             for (pid, app_name) in &matched {
-                if let Ok(status) = Command::new("kill")
-                    .args(["-TERM", &pid.to_string()])
-                    .status()
-                {
-                    if status.success() {
-                        killed.push(*pid);
-                        if !killed_apps.contains(app_name) {
-                            killed_apps.push(app_name.clone());
-                        }
+                if terminate_process(*pid) {
+                    killed.push(*pid);
+                    if !killed_apps.contains(app_name) {
+                        killed_apps.push(app_name.clone());
                     }
                 }
             }

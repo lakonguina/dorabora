@@ -9,6 +9,7 @@
 
 use std::env;
 use std::fs;
+#[cfg(unix)]
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -19,6 +20,8 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use dorabora_core::GITHUB_REPO;
 use serde::{Deserialize, Serialize};
+
+use crate::hide_console_window;
 
 static UPDATE_IN_FLIGHT: AtomicBool = AtomicBool::new(false);
 
@@ -144,7 +147,8 @@ fn fetch_recent_releases() -> Result<Vec<GithubRelease>, String> {
         if attempt > 0 {
             thread::sleep(Duration::from_millis(600 * attempt));
         }
-        let out = match Command::new("curl")
+        let mut cmd = Command::new("curl");
+        let out = match hide_console_window(&mut cmd)
             .args([
                 "-fsSL",
                 "--connect-timeout",
@@ -218,7 +222,8 @@ fn download_file(url: &str, dest: &Path) -> Result<(), String> {
         if attempt > 0 {
             thread::sleep(Duration::from_secs(1));
         }
-        let status = Command::new("curl")
+        let mut cmd = Command::new("curl");
+        let status = hide_console_window(&mut cmd)
             .args([
                 "-fsSL",
                 "--connect-timeout",
@@ -241,9 +246,10 @@ fn download_file(url: &str, dest: &Path) -> Result<(), String> {
     Err("download interrupted".into())
 }
 
-/// Returns the installed Debian package version (`dorabora`) when present,
-/// falling back to the daemon's compiled version.
+/// Returns the installed package version (`dorabora`) when running from `.deb`,
+/// falling back to the daemon's compiled version on macOS, Windows, and portable builds.
 pub fn installed_deb_version(fallback: &str) -> String {
+    #[cfg(target_os = "linux")]
     if let Ok(out) = Command::new("dpkg-query")
         .args(["-W", "-f=${Version}", "dorabora"])
         .output()
@@ -290,13 +296,22 @@ pub fn check_and_apply_deb_update(
         Err(message) => return UpdateOutcome::Error { message },
     };
 
-    let arch_suffix = match env::consts::ARCH {
-        "aarch64" => "_arm64.deb",
-        _ => "_amd64.deb",
+    #[cfg(target_os = "macos")]
+    let asset_suffixes: &[&str] = match env::consts::ARCH {
+        "aarch64" => &["_macos_arm64.dmg", "_macos_arm64.tar.gz"],
+        _ => &["_macos_x64.dmg", "_macos_x64.tar.gz"],
     };
-    let Some((remote_ver, asset)) =
-        select_best_release_asset(&releases, |name| name.ends_with(arch_suffix))
-    else {
+    #[cfg(target_os = "windows")]
+    let asset_suffixes: &[&str] = &["_windows_x64.exe", "_windows_x64.zip"];
+    #[cfg(not(any(target_os = "macos", target_os = "windows")))]
+    let asset_suffixes: &[&str] = match env::consts::ARCH {
+        "aarch64" => &["_arm64.deb"],
+        _ => &["_amd64.deb"],
+    };
+
+    let Some((remote_ver, asset)) = select_best_release_asset(&releases, |name| {
+        asset_suffixes.iter().any(|suffix| name.ends_with(suffix))
+    }) else {
         return UpdateOutcome::UpToDate {
             current_version: current_version.to_string(),
         };
@@ -463,7 +478,18 @@ pub fn check_and_apply_standalone_update(current_version: &str) -> UpdateOutcome
         select_best_release_asset(&releases, |name| name.ends_with(".AppImage"))
     } else {
         select_best_release_asset(&releases, |name| {
-            name.ends_with(".deb") || name.ends_with(".AppImage")
+            #[cfg(target_os = "macos")]
+            {
+                name.ends_with(".dmg") || name.ends_with(".tar.gz")
+            }
+            #[cfg(target_os = "windows")]
+            {
+                name.ends_with("_windows_x64.exe") || name.ends_with("_windows_x64.zip")
+            }
+            #[cfg(not(any(target_os = "macos", target_os = "windows")))]
+            {
+                name.ends_with(".deb") || name.ends_with(".AppImage")
+            }
         })
     };
 
@@ -482,10 +508,13 @@ pub fn check_and_apply_standalone_update(current_version: &str) -> UpdateOutcome
     let target_version = format_semver(remote_ver);
     if let Some(appimage_path) = appimage_env {
         let tmp_path = appimage_path.with_extension("AppImage.new");
-        if download_file(&asset.browser_download_url, &tmp_path).is_ok()
-            && fs::set_permissions(&tmp_path, fs::Permissions::from_mode(0o755)).is_ok()
-            && fs::rename(&tmp_path, &appimage_path).is_ok()
-        {
+        let downloaded = download_file(&asset.browser_download_url, &tmp_path).is_ok();
+        #[cfg(unix)]
+        let executable_ok =
+            downloaded && fs::set_permissions(&tmp_path, fs::Permissions::from_mode(0o755)).is_ok();
+        #[cfg(not(unix))]
+        let executable_ok = downloaded;
+        if executable_ok && fs::rename(&tmp_path, &appimage_path).is_ok() {
             return UpdateOutcome::AppImageUpdated {
                 current_version: current_version.to_string(),
                 target_version,

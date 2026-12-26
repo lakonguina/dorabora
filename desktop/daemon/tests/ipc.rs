@@ -1,6 +1,7 @@
 use std::collections::HashSet;
 use std::io::{BufRead, BufReader, Read, Write};
 use std::net::{TcpListener, TcpStream, UdpSocket};
+#[cfg(unix)]
 use std::os::unix::net::UnixStream;
 use std::sync::{Arc, Mutex};
 use std::thread;
@@ -12,8 +13,11 @@ use dorabora_daemon::enforcer::{LinuxEnforcer, PlatformEnforcer};
 use dorabora_daemon::protocol::{DaemonControlRequest, DaemonControlResponse, Request, Response};
 use dorabora_daemon::proxy::start_browser_proxy;
 use dorabora_daemon::usage::meter_apps_with_snapshot;
-use dorabora_daemon::{bind_socket, handle_connection, DaemonState};
+#[cfg(unix)]
+use dorabora_daemon::{bind_socket, handle_connection};
+use dorabora_daemon::{handle_tcp_connection, DaemonState};
 
+#[cfg(unix)]
 fn send_req(stream: &mut UnixStream, req: &Request) -> Response {
     let mut line = serde_json::to_string(req).unwrap();
     line.push('\n');
@@ -49,6 +53,7 @@ fn build_dns_query(tx_id: u16, domain: &str) -> Vec<u8> {
     pkt
 }
 
+#[cfg(unix)]
 #[test]
 fn unix_socket_ipc_roundtrip_and_hosts_enforcement() {
     let dir = std::env::temp_dir().join(format!("dorabora_daemon_test_{}", time::now_ms()));
@@ -107,6 +112,65 @@ fn unix_socket_ipc_roundtrip_and_hosts_enforcement() {
     assert!(hosts.contains("127.0.0.1 localhost"));
     assert!(hosts.contains("0.0.0.0 x.com"));
     assert!(state_path.exists());
+
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn tcp_ipc_roundtrip_and_rejects_http_ssrf_probes() {
+    let dir = std::env::temp_dir().join(format!("dorabora_tcp_ipc_test_{}", time::now_ms()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let state_path = dir.join("state.json");
+    let enforcer = Box::new(LinuxEnforcer::new(true, None));
+    let state = Arc::new(Mutex::new(DaemonState::new(
+        Store::new(),
+        state_path,
+        enforcer,
+    )));
+
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let addr = listener.local_addr().unwrap();
+    let server_state = Arc::clone(&state);
+    thread::spawn(move || {
+        for _ in 0..2 {
+            if let Ok((stream, _)) = listener.accept() {
+                let _ = handle_tcp_connection(stream, Arc::clone(&server_state));
+            }
+        }
+    });
+
+    // 1. Simulated cross-origin browser HTTP POST containing smuggled JSON on line 3 -> must drop immediately!
+    {
+        let mut attacker = TcpStream::connect(addr).unwrap();
+        attacker
+            .write_all(b"POST / HTTP/1.1\r\nHost: 127.0.0.1\r\n\r\n{\"op\":\"block_web\",\"pattern\":\"evil.test\"}\n")
+            .unwrap();
+        let mut reply = String::new();
+        let _ = attacker.read_to_string(&mut reply);
+        assert!(reply.is_empty(), "HTTP frame must be dropped before line 2");
+        assert!(!state
+            .lock()
+            .unwrap()
+            .store
+            .snapshot()
+            .blocked_web
+            .contains("evil.test"));
+    }
+
+    // 2. Legitimate JSON-RPC frame over TCP (Windows IPC mode) -> succeeds cleanly.
+    {
+        let mut client = TcpStream::connect(addr).unwrap();
+        client.write_all(b"{\"op\":\"ping\"}\n").unwrap();
+        client.flush().unwrap();
+        let mut reader = BufReader::new(client);
+        let mut resp_line = String::new();
+        reader.read_line(&mut resp_line).unwrap();
+        let parsed: Response = serde_json::from_str(&resp_line).unwrap();
+        assert!(matches!(
+            parsed,
+            Response::Daemon(DaemonControlResponse::Pong)
+        ));
+    }
 
     let _ = std::fs::remove_dir_all(&dir);
 }

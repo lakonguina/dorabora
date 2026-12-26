@@ -55,5 +55,18 @@ g_new, n4 = re.subn(r'(versionName\s*=\s*\(\([^\n]+\)\s*\?:\s*)\d+', rf'\g<1>{vc
 assert n3 == 1 and n4 == 1, "Failed to update app/build.gradle.kts versionCode/versionName"
 gradle.write_text(g_new, encoding="utf-8")
 
+for ui_rel in (
+    "ui/src/bridge/host_bridge.ts",
+    "ui/src/state/store_controller.ts",
+):
+    up = root / ui_rel
+    utxt = up.read_text(encoding="utf-8")
+    unew = re.sub(
+        r"((?:appVersion|coreVersion|core_version)\s*[:?]+\s*(?:String\([^?]+\?\?\s*|resp\?\.(?:appVersion|coreVersion)\s*\?\?\s*)?')[0-9]+\.[0-9]+\.[0-9]+(')",
+        rf"\g<1>{semver}\2",
+        utxt,
+    )
+    up.write_text(unew, encoding="utf-8")
+
 print(f"Synced desktop={semver}, android=v{vcode}")
 PY

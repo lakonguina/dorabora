@@ -1,0 +1,263 @@
+#!/usr/bin/env bash
+# Builds Pure Chromium macOS .dmg packages (arm64 Apple Silicon + x64 Intel) in parallel
+# with universal/native Rust binaries, ad-hoc code signature, and LaunchDaemon manifest.
+set -euo pipefail
+
+ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+VERSION="$(sed -n 's/^version = "\([^"]*\)"/\1/p' "${ROOT_DIR}/desktop/daemon/Cargo.toml" | head -n 1)"
+if [ -z "${VERSION}" ]; then
+  echo "Error: could not read version from desktop/daemon/Cargo.toml" >&2
+  exit 1
+fi
+
+OUT_DIR="${ROOT_DIR}/desktop/release"
+mkdir -p "${OUT_DIR}"
+rm -f \
+  "${OUT_DIR}/Dorabora_${VERSION}_macos_arm64.dmg" \
+  "${OUT_DIR}/Dorabora_${VERSION}_macos_x64.dmg"
+
+CACHE_ROOT="${HOME}/.cache/dorabora/chromium-macos"
+mkdir -p "${CACHE_ROOT}"
+
+fetch_chromium_mac() {
+  local bucket_prefix="$1"
+  local arch_tag="$2"
+  local target_dir="${CACHE_ROOT}/${arch_tag}"
+  if [ -d "${target_dir}/chrome-mac/Chromium.app" ]; then
+    return 0
+  fi
+  echo "==> Downloading official Pure Chromium ${bucket_prefix} snapshot..."
+  mkdir -p "${target_dir}"
+  local rev
+  rev="$(curl -fsSL "https://www.googleapis.com/download/storage/v1/b/chromium-browser-snapshots/o/${bucket_prefix}%2FLAST_CHANGE?alt=media")"
+  local zip_path="${target_dir}/chrome-mac-${rev}.zip"
+  curl -fL --retry 3 \
+    "https://www.googleapis.com/download/storage/v1/b/chromium-browser-snapshots/o/${bucket_prefix}%2F${rev}%2Fchrome-mac.zip?alt=media" \
+    -o "${zip_path}"
+  rm -rf "${target_dir}/chrome-mac"
+  ditto -x -k "${zip_path}" "${target_dir}"
+  rm -f "${zip_path}"
+}
+
+echo "==> Parallel build: Rust release targets (arm64 + x64) + MV3 extension + Chromium snapshots..."
+(
+  cargo build --release --manifest-path "${ROOT_DIR}/Cargo.toml" --target aarch64-apple-darwin -p dorabora_daemon --bin dorabora_daemon --bin dorabora_nmh
+  cargo build --release --manifest-path "${ROOT_DIR}/Cargo.toml" --target x86_64-apple-darwin -p dorabora_daemon --bin dorabora_daemon --bin dorabora_nmh
+) &
+PID_RUST=$!
+
+fetch_chromium_mac "Mac_Arm" "arm64" &
+PID_CHR_ARM=$!
+
+fetch_chromium_mac "Mac" "x64" &
+PID_CHR_X64=$!
+
+"${ROOT_DIR}/scripts/build-extension.sh"
+wait "${PID_RUST}"
+wait "${PID_CHR_ARM}"
+wait "${PID_CHR_X64}"
+
+WORK_DIR="$(mktemp -d)"
+cleanup() {
+  rm -rf "${WORK_DIR}"
+}
+trap cleanup EXIT
+
+# Generate native macOS app.icns from icon-512.png (all 10 standard Retina slots)
+ICONSET_DIR="${WORK_DIR}/app.iconset"
+mkdir -p "${ICONSET_DIR}"
+SRC_PNG="${ROOT_DIR}/desktop/chromium/icons/icon-512.png"
+for sz in 16 32 128 256 512; do
+  sips -z "${sz}" "${sz}" "${SRC_PNG}" --out "${ICONSET_DIR}/icon_${sz}x${sz}.png" >/dev/null
+done
+cp "${ICONSET_DIR}/icon_32x32.png" "${ICONSET_DIR}/icon_16x16@2x.png"
+sips -z 64 64 "${SRC_PNG}" --out "${ICONSET_DIR}/icon_32x32@2x.png" >/dev/null
+cp "${ICONSET_DIR}/icon_256x256.png" "${ICONSET_DIR}/icon_128x128@2x.png"
+cp "${ICONSET_DIR}/icon_512x512.png" "${ICONSET_DIR}/icon_256x256@2x.png"
+sips -z 1024 1024 "${SRC_PNG}" --out "${ICONSET_DIR}/icon_512x512@2x.png" >/dev/null
+iconutil -c icns "${ICONSET_DIR}" -o "${WORK_DIR}/app.icns"
+
+build_macos_dmg() {
+  local arch_tag="$1"
+  local rust_target="$2"
+  local stage_dir="${WORK_DIR}/stage-${arch_tag}"
+  local app_dir="${stage_dir}/Dorabora.app"
+  mkdir -p \
+    "${app_dir}/Contents/MacOS" \
+    "${app_dir}/Contents/Resources/bin"
+
+  ditto "${CACHE_ROOT}/${arch_tag}/chrome-mac/Chromium.app" "${app_dir}/Contents/Resources/Chromium.app"
+  cp "${WORK_DIR}/app.icns" "${app_dir}/Contents/Resources/app.icns"
+  cp "${ROOT_DIR}/target/${rust_target}/release/dorabora_daemon" "${app_dir}/Contents/Resources/bin/dorabora_daemon"
+  cp "${ROOT_DIR}/target/${rust_target}/release/dorabora_nmh" "${app_dir}/Contents/Resources/bin/dorabora_nmh"
+  chmod 0755 \
+    "${app_dir}/Contents/Resources/bin/dorabora_daemon" \
+    "${app_dir}/Contents/Resources/bin/dorabora_nmh"
+
+  cp -a "${ROOT_DIR}/desktop/extension" "${app_dir}/Contents/Resources/extension"
+  rm -f "${app_dir}/Contents/Resources/extension/"*.test.mjs
+  cp -a "${ROOT_DIR}/desktop/chromium/theme" "${app_dir}/Contents/Resources/theme"
+  rm -f "${app_dir}/Contents/Resources/theme/Cached Theme.pak"
+
+  cat > "${app_dir}/Contents/Resources/com.dorabora.daemon.plist" <<'PLIST'
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+  <key>Label</key>
+  <string>com.dorabora.daemon</string>
+  <key>ProgramArguments</key>
+  <array>
+    <string>/usr/local/bin/dorabora_daemon</string>
+  </array>
+  <key>EnvironmentVariables</key>
+  <dict>
+    <key>USER</key>
+    <string>root</string>
+    <key>DORABORA_DRY_RUN</key>
+    <string>0</string>
+    <key>DORABORA_STATE_PATH</key>
+    <string>/Library/Application Support/Dorabora/state.json</string>
+    <key>DORABORA_SOCKET_PATH</key>
+    <string>/var/run/dorabora/daemon.sock</string>
+    <key>DORABORA_HOSTS_PATH</key>
+    <string>/etc/hosts</string>
+    <key>DORABORA_PROXY_LISTEN</key>
+    <string>127.0.0.1:0</string>
+  </dict>
+  <key>RunAtLoad</key>
+  <true/>
+  <key>KeepAlive</key>
+  <true/>
+  <key>StandardErrorPath</key>
+  <string>/var/log/dorabora-daemon.log</string>
+</dict>
+</plist>
+PLIST
+
+  cat > "${app_dir}/Contents/Info.plist" <<EOF
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+  <key>CFBundleDisplayName</key>
+  <string>Dorabora</string>
+  <key>CFBundleName</key>
+  <string>Dorabora</string>
+  <key>CFBundleIdentifier</key>
+  <string>com.dorabora.browser</string>
+  <key>CFBundleVersion</key>
+  <string>${VERSION}</string>
+  <key>CFBundleShortVersionString</key>
+  <string>${VERSION}</string>
+  <key>CFBundlePackageType</key>
+  <string>APPL</string>
+  <key>CFBundleExecutable</key>
+  <string>Dorabora</string>
+  <key>CFBundleIconFile</key>
+  <string>app.icns</string>
+  <key>LSMinimumSystemVersion</key>
+  <string>12.0</string>
+  <key>NSHighResolutionCapable</key>
+  <true/>
+</dict>
+</plist>
+EOF
+
+  cat > "${app_dir}/Contents/MacOS/Dorabora" <<'LAUNCHER'
+#!/usr/bin/env bash
+set -euo pipefail
+
+CONTENTS_DIR="$(cd "$(dirname "$0")/.." && pwd)"
+RES_DIR="${CONTENTS_DIR}/Resources"
+CHROME_BIN="${RES_DIR}/Chromium.app/Contents/MacOS/Chromium"
+EXT_DIR="${RES_DIR}/extension"
+THEME_DIR="${RES_DIR}/theme"
+EXT_ID="oclcgaodkiogpemoldgomamcodpjjaap"
+PROFILE_DIR="${DORABORA_PROFILE_DIR:-${HOME}/Library/Application Support/Dorabora/chromium-profile}"
+NMH_BIN="/usr/local/bin/dorabora_nmh"
+if [ ! -x "${NMH_BIN}" ]; then
+  NMH_BIN="${RES_DIR}/bin/dorabora_nmh"
+fi
+
+export GOOGLE_API_KEY="no"
+export GOOGLE_DEFAULT_CLIENT_ID="no"
+export GOOGLE_DEFAULT_CLIENT_SECRET="no"
+
+mkdir -p "${PROFILE_DIR}/Default" "${PROFILE_DIR}/NativeMessagingHosts"
+
+cat > "${PROFILE_DIR}/NativeMessagingHosts/com.dorabora.daemon.json" <<EOF
+{
+  "name": "com.dorabora.daemon",
+  "description": "Dorabora system blocking daemon bridge",
+  "path": "${NMH_BIN}",
+  "type": "stdio",
+  "allowed_origins": [
+    "chrome-extension://${EXT_ID}/"
+  ]
+}
+EOF
+
+if [ ! -S "/var/run/dorabora/daemon.sock" ] && [ ! -S "${HOME}/Library/Application Support/Dorabora/dorabora.sock" ]; then
+  mkdir -p "${HOME}/Library/Application Support/Dorabora"
+  DORABORA_DRY_RUN="0" \
+  DORABORA_STATE_PATH="${HOME}/Library/Application Support/Dorabora/state.json" \
+  DORABORA_SOCKET_PATH="${HOME}/Library/Application Support/Dorabora/dorabora.sock" \
+  "${RES_DIR}/bin/dorabora_daemon" >/dev/null 2>&1 &
+fi
+
+if command -v python3 >/dev/null 2>&1; then
+  python3 - "${PROFILE_DIR}/Default/Preferences" <<'PY'
+import json, os, sys
+path = sys.argv[1]
+data = {}
+if os.path.isfile(path):
+    try:
+        with open(path, "r", encoding="utf-8") as f:
+            data = json.load(f)
+    except Exception:
+        data = {}
+data.setdefault("NewTabPage", {})["FooterVisible"] = False
+data.setdefault("ntp_footer", {}).setdefault("settings", {})["extension_attribution"] = False
+data["ntp_footer"]["settings"]["management_notice"] = False
+with open(path, "w", encoding="utf-8") as f:
+    json.dump(data, f)
+PY
+fi
+
+STARTUP_ARGS=("$@")
+if [ "${#STARTUP_ARGS[@]}" -eq 0 ]; then
+  STARTUP_ARGS=("about:blank")
+fi
+
+exec "${CHROME_BIN}" \
+  --user-data-dir="${PROFILE_DIR}" \
+  --load-extension="${EXT_DIR},${THEME_DIR}" \
+  --disable-features=NtpFooter,Ntp1PFooterRedesign \
+  --no-first-run \
+  --no-default-browser-check \
+  "${STARTUP_ARGS[@]}"
+LAUNCHER
+  chmod 0755 "${app_dir}/Contents/MacOS/Dorabora"
+
+  ln -s /Applications "${stage_dir}/Applications"
+  xattr -cr "${app_dir}" || true
+  codesign --force --deep --sign - "${app_dir}"
+
+  hdiutil create \
+    -volname "Dorabora" \
+    -srcfolder "${stage_dir}" \
+    -ov \
+    -format UDZO \
+    "${OUT_DIR}/Dorabora_${VERSION}_macos_${arch_tag}.dmg"
+}
+
+build_macos_dmg "arm64" "aarch64-apple-darwin" &
+PID_DMG_ARM=$!
+build_macos_dmg "x64" "x86_64-apple-darwin" &
+PID_DMG_X64=$!
+wait "${PID_DMG_ARM}"
+wait "${PID_DMG_X64}"
+
+echo "Done! macOS packages generated in ${OUT_DIR}:"
+ls -lh "${OUT_DIR}/Dorabora_${VERSION}_macos_"*.dmg

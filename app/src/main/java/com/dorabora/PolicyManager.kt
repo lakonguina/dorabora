@@ -53,12 +53,6 @@ object PolicyManager {
 
     fun reconcile(context: Context): PolicyReport {
         val store = Store.get(context)
-        val maturedEvents = runCatching {
-            store.core.matureWithEventsJson(TimeZone.getDefault().id)
-        }.getOrDefault(emptyList())
-        for (evJson in maturedEvents) {
-            FirebaseCloud.recordInstantEventJson(context, evJson)
-        }
         val nextWake = store.mature()
         ElementHider.sync(store) // matured hide-rule disables take effect even without Device Owner
         val dpm = context.getSystemService(Context.DEVICE_POLICY_SERVICE) as DevicePolicyManager

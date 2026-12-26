@@ -8,13 +8,20 @@ use std::env;
 use std::fs;
 use std::io::{self, BufRead, BufReader, Read, Write};
 use std::net::TcpListener;
+#[cfg(windows)]
+use std::net::{SocketAddr, TcpStream};
+#[cfg(unix)]
 use std::os::unix::net::UnixStream;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
+use dorabora_core::telemetry::ActivityPlatform;
 use dorabora_daemon::apps::{discover_installed_apps, InstalledApp};
+use dorabora_daemon::hide_console_window;
 use dorabora_daemon::updater::installed_deb_version;
+#[cfg(windows)]
+use dorabora_daemon::DEFAULT_WINDOWS_IPC_ADDR;
 use serde_json::{json, Value};
 
 const MAX_NATIVE_MSG_BYTES: usize = 1024 * 1024; // 1 MiB Chrome Native Messaging limit
@@ -27,6 +34,7 @@ const GNOME_EXT_UUID: &str = "dorabora-focus-bridge@dorabora.app";
 const AUTH_HOSTING_ORIGIN: &str = "https://dorabora.firebaseapp.com";
 const WEB_HOSTING_ORIGIN: &str = "https://dorabora.web.app";
 
+#[cfg(unix)]
 fn candidate_sockets() -> Vec<(PathBuf, &'static str)> {
     if let Ok(explicit) = env::var("DORABORA_SOCKET_PATH") {
         let trimmed = explicit.trim();
@@ -34,14 +42,28 @@ fn candidate_sockets() -> Vec<(PathBuf, &'static str)> {
             return vec![(PathBuf::from(trimmed), "dev")];
         }
     }
-    let mut out = vec![(PathBuf::from("/run/dorabora/daemon.sock"), "daemon")];
-    if let Ok(runtime) = env::var("XDG_RUNTIME_DIR") {
-        let trimmed = runtime.trim();
-        if !trimmed.is_empty() {
-            out.push((PathBuf::from(trimmed).join("dorabora.sock"), "local"));
+    #[cfg(target_os = "macos")]
+    {
+        let mut out = vec![(PathBuf::from("/var/run/dorabora/daemon.sock"), "daemon")];
+        if let Ok(home) = env::var("HOME") {
+            out.push((
+                PathBuf::from(home).join("Library/Application Support/Dorabora/dorabora.sock"),
+                "local",
+            ));
         }
+        out
     }
-    out
+    #[cfg(not(target_os = "macos"))]
+    {
+        let mut out = vec![(PathBuf::from("/run/dorabora/daemon.sock"), "daemon")];
+        if let Ok(runtime) = env::var("XDG_RUNTIME_DIR") {
+            let trimmed = runtime.trim();
+            if !trimmed.is_empty() {
+                out.push((PathBuf::from(trimmed).join("dorabora.sock"), "local"));
+            }
+        }
+        out
+    }
 }
 
 fn read_native_message<R: Read>(reader: &mut R) -> io::Result<Option<Vec<u8>>> {
@@ -77,60 +99,102 @@ fn send_json<W: Write>(writer: &mut W, val: &Value) -> io::Result<()> {
     write_native_message(writer, &encoded)
 }
 
-fn forward_to_daemon_with_mode(request_json: &str) -> (Value, &'static str) {
-    let mut last_err = String::from("dorabora_daemon socket not found");
-    for (path, mode) in candidate_sockets() {
-        if !path.exists() {
-            continue;
-        }
-        match UnixStream::connect(&path) {
-            Ok(mut stream) => {
-                let _ = stream.set_read_timeout(Some(SOCKET_TIMEOUT));
-                let _ = stream.set_write_timeout(Some(SOCKET_TIMEOUT));
-                let mut wire = request_json.trim().to_string();
-                wire.push('\n');
-                if let Err(e) = stream
-                    .write_all(wire.as_bytes())
-                    .and_then(|_| stream.flush())
-                {
-                    last_err = format!("daemon write failed: {e}");
-                    continue;
-                }
-                let mut reader = BufReader::new(stream);
-                let mut line = String::new();
-                match reader.read_line(&mut line) {
-                    Ok(0) => {
-                        last_err = "daemon closed connection without response".to_string();
-                    }
-                    Ok(_) => match serde_json::from_str::<Value>(line.trim()) {
-                        Ok(val) => return (val, mode),
-                        Err(e) => {
-                            return (
-                                json!({
-                                    "status": "error",
-                                    "message": format!("invalid daemon JSON: {e}")
-                                }),
-                                mode,
-                            );
-                        }
-                    },
-                    Err(e) => {
-                        last_err = format!("daemon read failed: {e}");
-                    }
-                }
-            }
-            Err(e) => {
-                last_err = format!("cannot connect to {}: {e}", path.display());
-            }
-        }
+fn exchange_json_line<R: Read, W: Write>(
+    reader_stream: R,
+    mut writer: W,
+    request_json: &str,
+    mode: &'static str,
+) -> Result<(Value, &'static str), String> {
+    let mut wire = request_json.trim().to_string();
+    wire.push('\n');
+    writer
+        .write_all(wire.as_bytes())
+        .and_then(|_| writer.flush())
+        .map_err(|e| format!("daemon write failed: {e}"))?;
+    let mut reader = BufReader::new(reader_stream);
+    let mut line = String::new();
+    match reader.read_line(&mut line) {
+        Ok(0) => Err("daemon closed connection without response".to_string()),
+        Ok(_) => match serde_json::from_str::<Value>(line.trim()) {
+            Ok(val) => Ok((val, mode)),
+            Err(e) => Ok((
+                json!({
+                    "status": "error",
+                    "message": format!("invalid daemon JSON: {e}")
+                }),
+                mode,
+            )),
+        },
+        Err(e) => Err(format!("daemon read failed: {e}")),
     }
-    (
-        json!({
-            "status": "error",
-            "message": last_err
-        }),
-        "offline",
-    )
+}
+
+fn forward_to_daemon_with_mode(request_json: &str) -> (Value, &'static str) {
+    #[cfg(unix)]
+    {
+        let mut last_err = String::from("dorabora_daemon socket not found");
+        for (path, mode) in candidate_sockets() {
+            if !path.exists() {
+                continue;
+            }
+            match UnixStream::connect(&path) {
+                Ok(stream) => {
+                    let _ = stream.set_read_timeout(Some(SOCKET_TIMEOUT));
+                    let _ = stream.set_write_timeout(Some(SOCKET_TIMEOUT));
+                    if let Ok(writer) = stream.try_clone() {
+                        match exchange_json_line(stream, writer, request_json, mode) {
+                            Ok(res) => return res,
+                            Err(err) => last_err = err,
+                        }
+                    }
+                }
+                Err(e) => {
+                    last_err = format!("cannot connect to {}: {e}", path.display());
+                }
+            }
+        }
+        (
+            json!({
+                "status": "error",
+                "message": last_err
+            }),
+            "offline",
+        )
+    }
+
+    #[cfg(windows)]
+    {
+        let explicit = env::var("DORABORA_SOCKET_ADDR")
+            .ok()
+            .filter(|s| !s.trim().is_empty());
+        let mode = if explicit.is_some() { "dev" } else { "daemon" };
+        let addr_str = explicit.unwrap_or_else(|| DEFAULT_WINDOWS_IPC_ADDR.to_string());
+        let last_err = match addr_str.parse::<SocketAddr>() {
+            Ok(addr) => match TcpStream::connect_timeout(&addr, Duration::from_secs(3)) {
+                Ok(stream) => {
+                    let _ = stream.set_read_timeout(Some(SOCKET_TIMEOUT));
+                    let _ = stream.set_write_timeout(Some(SOCKET_TIMEOUT));
+                    if let Ok(writer) = stream.try_clone() {
+                        match exchange_json_line(stream, writer, request_json, mode) {
+                            Ok(res) => return res,
+                            Err(err) => err,
+                        }
+                    } else {
+                        "failed to clone TCP stream".to_string()
+                    }
+                }
+                Err(e) => format!("cannot connect to {addr}: {e}"),
+            },
+            Err(e) => format!("invalid DORABORA_SOCKET_ADDR: {e}"),
+        };
+        (
+            json!({
+                "status": "error",
+                "message": last_err
+            }),
+            "offline",
+        )
+    }
 }
 
 fn base64_encode(bytes: &[u8]) -> String {
@@ -267,10 +331,11 @@ fn handle_nmh_installed_apps() -> Value {
 
 fn user_home_dir() -> PathBuf {
     env::var("HOME")
+        .or_else(|_| env::var("USERPROFILE"))
         .ok()
         .filter(|s| !s.trim().is_empty())
         .map(PathBuf::from)
-        .unwrap_or_else(|| PathBuf::from("/tmp"))
+        .unwrap_or_else(env::temp_dir)
 }
 
 fn gnome_focus_file_path() -> PathBuf {
@@ -324,7 +389,8 @@ fn find_gnome_extension_source_dir() -> Option<PathBuf> {
 }
 
 fn run_cmd_stdout(bin: &str, args: &[&str]) -> Option<String> {
-    let out = Command::new(bin)
+    let mut cmd = Command::new(bin);
+    let out = hide_console_window(&mut cmd)
         .args(args)
         .stdin(Stdio::null())
         .stderr(Stdio::null())
@@ -420,32 +486,100 @@ fn enable_desktop_focus() -> Result<(bool, bool), String> {
 }
 
 fn is_default_browser() -> bool {
-    run_cmd_stdout("xdg-settings", &["get", "default-web-browser"])
-        .map(|s| s.to_ascii_lowercase().contains("dorabora"))
-        .unwrap_or(false)
+    #[cfg(target_os = "linux")]
+    {
+        run_cmd_stdout("xdg-settings", &["get", "default-web-browser"])
+            .map(|s| s.to_ascii_lowercase().contains("dorabora"))
+            .unwrap_or(false)
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        true
+    }
 }
 
 fn set_default_browser() -> bool {
-    let _ = Command::new("xdg-settings")
-        .args(["set", "default-web-browser", "dorabora.desktop"])
-        .stdin(Stdio::null())
-        .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .status();
-    is_default_browser()
+    #[cfg(target_os = "linux")]
+    {
+        let _ = Command::new("xdg-settings")
+            .args(["set", "default-web-browser", "dorabora.desktop"])
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .status();
+        is_default_browser()
+    }
+    #[cfg(target_os = "macos")]
+    {
+        let _ = run_cmd_stdout(
+            "open",
+            &["x-apple.systempreferences:com.apple.Desktop-Settings.extension"],
+        );
+        true
+    }
+    #[cfg(target_os = "windows")]
+    {
+        let _ = run_cmd_stdout("cmd", &["/C", "start", "ms-settings:defaultapps"]);
+        true
+    }
+    #[cfg(not(any(target_os = "linux", target_os = "macos", target_os = "windows")))]
+    {
+        false
+    }
+}
+
+fn detect_os_version() -> String {
+    #[cfg(target_os = "macos")]
+    {
+        let ver = run_cmd_stdout("sw_vers", &["-productVersion"])
+            .map(|s| s.trim().to_string())
+            .unwrap_or_default();
+        if ver.is_empty() {
+            "macOS".to_string()
+        } else {
+            format!("macOS {ver}")
+        }
+    }
+    #[cfg(target_os = "windows")]
+    {
+        run_cmd_stdout("cmd", &["/C", "ver"])
+            .map(|s| s.trim().to_string())
+            .filter(|s| !s.is_empty())
+            .unwrap_or_else(|| "Windows".to_string())
+    }
+    #[cfg(not(any(target_os = "macos", target_os = "windows")))]
+    {
+        run_cmd_stdout("uname", &["-sr"])
+            .map(|s| s.trim().to_string())
+            .unwrap_or_else(|| "Linux".into())
+    }
 }
 
 fn random_hex_nonce() -> String {
+    use std::collections::hash_map::RandomState;
+    use std::hash::{BuildHasher, Hasher};
+
     let mut buf = [0u8; 16];
     if let Ok(mut f) = fs::File::open("/dev/urandom") {
-        let _ = f.read_exact(&mut buf);
-    } else {
-        let nanos = SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .unwrap_or_default()
-            .as_nanos();
-        buf.copy_from_slice(&nanos.to_le_bytes());
+        if f.read_exact(&mut buf).is_ok() {
+            let mut out = String::with_capacity(32);
+            for b in buf {
+                out.push_str(&format!("{b:02x}"));
+            }
+            return out;
+        }
     }
+    let nanos = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_nanos();
+    let h1 = RandomState::new().build_hasher().finish();
+    let mut hasher2 = RandomState::new().build_hasher();
+    hasher2.write_u128(nanos);
+    hasher2.write_u32(std::process::id());
+    let h2 = hasher2.finish();
+    buf[..8].copy_from_slice(&h1.to_le_bytes());
+    buf[8..].copy_from_slice(&h2.to_le_bytes());
     let mut out = String::with_capacity(32);
     for b in buf {
         out.push_str(&format!("{b:02x}"));
@@ -658,12 +792,19 @@ fn handle_nmh_command<W: Write>(cmd: &str, writer: &mut W) -> io::Result<()> {
                 .unwrap_or(env!("CARGO_PKG_VERSION"));
             let app_ver = installed_deb_version(env!("CARGO_PKG_VERSION"));
             let (granted, needs_relogin) = query_desktop_focus_status();
-            let summary = match mode {
-                "daemon" => {
+            let os_plat = ActivityPlatform::current_desktop().as_str();
+            let summary = match (mode, os_plat) {
+                ("daemon", "macos") => {
+                    "LaunchDaemon dorabora_daemon active · system hosts filter + app blocker enforced."
+                }
+                ("daemon", "windows") => {
+                    "Windows Service dorabora_daemon active · system hosts filter + app blocker enforced."
+                }
+                ("daemon", _) => {
                     "Systemd dorabora_daemon active · nftables DNS filter + app blocker enforced."
                 }
-                "dev" => "Local DEV sandbox active · isolated dev-state.json (max 30s delay).",
-                "local" => "Local user daemon active · install .deb package for root DNS firewall.",
+                ("dev", _) => "Local DEV sandbox active · isolated dev-state.json (max 30s delay).",
+                ("local", _) => "Local user daemon active · install system service for root DNS firewall.",
                 _ => "dorabora_daemon offline.",
             };
             send_json(
@@ -671,6 +812,7 @@ fn handle_nmh_command<W: Write>(cmd: &str, writer: &mut W) -> io::Result<()> {
                 &json!({
                     "status": "host_info",
                     "platform": "desktop",
+                    "osPlatform": os_plat,
                     "inlineWebview": false,
                     "appVersion": app_ver,
                     "coreVersion": core_ver,
@@ -679,8 +821,8 @@ fn handle_nmh_command<W: Write>(cmd: &str, writer: &mut W) -> io::Result<()> {
                     "enforcementActive": mode == "daemon" || is_dev,
                     "enforcementSummary": summary,
                     "chromeExtension": true,
-                    "hostname": run_cmd_stdout("hostname", &[]).map(|s| s.trim().to_string()).unwrap_or_else(|| "linux-pc".into()),
-                    "osVersion": run_cmd_stdout("uname", &["-sr"]).map(|s| s.trim().to_string()).unwrap_or_else(|| "Linux".into()),
+                    "hostname": run_cmd_stdout("hostname", &[]).map(|s| s.trim().to_string()).unwrap_or_else(|| format!("{os_plat}-pc")),
+                    "osVersion": detect_os_version(),
                     "focusFilePath": gnome_focus_file_path().to_string_lossy(),
                     "desktopFocusGranted": granted,
                     "desktopFocusNeedsRelogin": needs_relogin,

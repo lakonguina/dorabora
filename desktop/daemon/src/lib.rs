@@ -13,35 +13,49 @@ pub mod usage;
 use serde::{Deserialize, Serialize};
 use std::fs;
 use std::io::{self, BufRead, BufReader, Read, Write};
+use std::net::TcpStream;
+#[cfg(unix)]
 use std::os::unix::fs::PermissionsExt;
+#[cfg(unix)]
 use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::{Path, PathBuf};
+use std::process::Command;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, UNIX_EPOCH};
 
 use dorabora_core::telemetry::{
-    block_hit_event, rule_change_from_matured, rule_change_from_rpc, ActivityKind,
-    ActivityPlatform, ActivitySample, ActivityTracker, AppSample, InstantEventInput,
-    TelemetryConfig,
+    ActivityPlatform, ActivitySample, ActivityTracker, AppSample, TelemetryConfig,
 };
 use dorabora_core::{
-    blocklist_presets, element_catalog, time, CoreRpcRequest, CoreRpcResponse, PendingAction,
-    Store, DELAY_CHOICES_MINUTES,
+    blocklist_presets, element_catalog, time, CoreRpcRequest, CoreRpcResponse, Store,
+    DELAY_CHOICES_MINUTES,
 };
 
-use crate::apps::{discover_installed_apps, InstalledApp};
+use crate::apps::discover_installed_apps;
 use crate::blocklists::fetch_and_parse_blocklist;
-use crate::context::{read_focus_bridge_file, LinuxContextCollector};
+use crate::context::read_focus_bridge_file;
 use crate::enforcer::PlatformEnforcer;
 use crate::protocol::{DaemonControlRequest, DaemonControlResponse, Request, Response};
 use crate::updater::{
     check_and_apply_deb_update, check_and_apply_standalone_update, installed_deb_version,
 };
-use crate::usage::running_process_names;
 
 pub const DEV_MAX_DELAY_SECS: i64 = 30;
+pub const DEFAULT_WINDOWS_IPC_ADDR: &str = "127.0.0.1:43829";
 const BG_TELEMETRY_CLIENT_STALE_MS: i64 = 18_000;
 const BG_TELEMETRY_STEADY_INTERVAL_MS: i64 = 15_000;
+
+/// Suppresses transient console window creation (`CREATE_NO_WINDOW`) for background helper
+/// processes on Windows; zero-cost no-op on Linux and macOS.
+pub fn hide_console_window(cmd: &mut Command) -> &mut Command {
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+        cmd.creation_flags(CREATE_NO_WINDOW);
+    }
+    cmd
+}
 
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
 #[serde(rename_all = "camelCase")]
@@ -66,14 +80,11 @@ pub struct DaemonState {
     pub telemetry_meta_path: PathBuf,
     pub telemetry_focus_path: Option<PathBuf>,
     pub telemetry_timezone: String,
-    pub context_collector: LinuxContextCollector,
+    pub session_locked: bool,
     pub usage_dirty: bool,
     last_client_sample_ms: i64,
     last_bg_sample_ms: i64,
     last_focus_mtime_ms: u128,
-    was_session_locked: bool,
-    cached_apps: Vec<InstalledApp>,
-    cached_apps_at_ms: i64,
 }
 
 impl DaemonState {
@@ -102,14 +113,15 @@ impl DaemonState {
                 },
             ),
             _ => (
-                "linux-pending".to_string(),
+                format!("{}-pending", ActivityPlatform::current_desktop().as_str()),
                 TelemetryConfig::default(),
                 None,
                 "UTC".to_string(),
             ),
         };
 
-        let mut telemetry = ActivityTracker::new(device_id, ActivityPlatform::Linux, config);
+        let mut telemetry =
+            ActivityTracker::new(device_id, ActivityPlatform::current_desktop(), config);
         let _ = telemetry.load_queue(&telemetry_queue_path);
         Self {
             store,
@@ -123,14 +135,11 @@ impl DaemonState {
             telemetry_meta_path,
             telemetry_focus_path: focus_path,
             telemetry_timezone: timezone,
-            context_collector: LinuxContextCollector::new(),
+            session_locked: false,
             usage_dirty: false,
             last_client_sample_ms: 0,
             last_bg_sample_ms: 0,
             last_focus_mtime_ms: 0,
-            was_session_locked: false,
-            cached_apps: Vec::new(),
-            cached_apps_at_ms: 0,
         }
     }
 
@@ -152,81 +161,26 @@ impl DaemonState {
         }
     }
 
-    pub fn record_matured_rule_changes(&mut self, actions: &[PendingAction]) {
-        if actions.is_empty() || !self.telemetry.config().enabled {
-            return;
-        }
-        let now_ms = time::now_ms();
-        let tz = self.telemetry_timezone.clone();
-        let mut any = false;
-        for action in actions {
-            let ev = rule_change_from_matured(action, &tz);
-            if self.telemetry.record_instant_event(now_ms, &ev) {
-                any = true;
-            }
-        }
-        if any {
-            let _ = self.telemetry.save_queue(&self.telemetry_queue_path);
-        }
-    }
-
-    pub fn record_block_hit(&mut self, source: &str, host: Option<&str>, app_id: Option<&str>) {
-        if !self.telemetry.config().enabled {
-            return;
-        }
-        let now_ms = time::now_ms();
-        let tz = self.telemetry_timezone.clone();
-        let ctx = self
-            .context_collector
-            .snapshot(self.cached_apps.len(), 0, 0);
-        let ev = block_hit_event(source, host, app_id, &tz, Some(ctx));
-        if self.telemetry.record_instant_event(now_ms, &ev) {
-            let _ = self.telemetry.save_queue(&self.telemetry_queue_path);
-        }
-    }
-
-    /// Updates cached subprocess probe results (computed outside the mutex) and runs the
-    /// continuous background telemetry sampler when Electron is closed (>18s since last sample).
+    /// Samples strictly the foreground active desktop application when the browser is closed.
     pub fn poll_background_telemetry(
         &mut self,
         cached_locked: Option<bool>,
-        cached_bt: Option<Vec<String>>,
+        native_active_app: Option<AppSample>,
     ) {
-        if let Some(bt) = cached_bt {
-            self.context_collector.set_cached_bluetooth(bt);
-        }
+        let prev_locked = self.session_locked;
         if let Some(locked) = cached_locked {
-            self.context_collector.set_cached_locked(locked);
+            self.session_locked = locked;
         }
         if !self.telemetry.config().enabled {
             return;
         }
         let now_ms = time::now_ms();
         if now_ms - self.last_client_sample_ms < BG_TELEMETRY_CLIENT_STALE_MS {
-            self.was_session_locked = self.context_collector.is_session_locked();
             return;
         }
 
-        let is_locked = self.context_collector.is_session_locked();
-        let lock_changed = is_locked != self.was_session_locked;
-        if self.was_session_locked && !is_locked {
-            // Laptop unlocked while Electron browser is closed -> emit `unlock` event.
-            let unlock_ev = InstantEventInput {
-                kind: ActivityKind::Unlock,
-                timezone: self.telemetry_timezone.clone(),
-                app_id: None,
-                app_label: None,
-                host: None,
-                path: None,
-                extra: serde_json::json!({ "unlock": { "source": "loginctl" } }),
-                dedup_key: Some("unlock:linux".to_string()),
-                dedup_window_ms: Some(5_000),
-            };
-            if self.telemetry.record_instant_event(now_ms, &unlock_ev) {
-                let _ = self.telemetry.save_queue(&self.telemetry_queue_path);
-            }
-        }
-        self.was_session_locked = is_locked;
+        let is_locked = self.session_locked;
+        let lock_changed = is_locked != prev_locked;
 
         let focus_mtime_ms = self
             .telemetry_focus_path
@@ -239,7 +193,7 @@ impl DaemonState {
 
         let focus_changed = focus_mtime_ms > 0 && focus_mtime_ms != self.last_focus_mtime_ms;
         let steady_due = now_ms - self.last_bg_sample_ms >= BG_TELEMETRY_STEADY_INTERVAL_MS;
-        if !lock_changed && !focus_changed && !steady_due {
+        if !lock_changed && !focus_changed && !steady_due && native_active_app.is_none() {
             return;
         }
         self.last_focus_mtime_ms = focus_mtime_ms;
@@ -248,40 +202,21 @@ impl DaemonState {
         let active_app = if is_locked {
             None
         } else {
-            self.telemetry_focus_path
-                .as_deref()
-                .and_then(read_focus_bridge_file)
+            native_active_app.or_else(|| {
+                self.telemetry_focus_path
+                    .as_deref()
+                    .and_then(read_focus_bridge_file)
+            })
         };
-        let open_apps = self.running_desktop_apps(now_ms);
-        let ctx = self.context_collector.snapshot(open_apps.len(), 0, 0);
         let sample = ActivitySample {
             is_user_idle: is_locked,
             timezone: self.telemetry_timezone.clone(),
             active_app,
-            open_apps,
             active_tab: None,
-            open_tabs: Vec::new(),
-            context: Some(ctx),
         };
         if self.telemetry.record_sample(now_ms, &sample) > 0 {
             let _ = self.telemetry.save_queue(&self.telemetry_queue_path);
         }
-    }
-
-    fn running_desktop_apps(&mut self, now_ms: i64) -> Vec<AppSample> {
-        if self.cached_apps.is_empty() || now_ms - self.cached_apps_at_ms > 300_000 {
-            self.cached_apps = discover_installed_apps();
-            self.cached_apps_at_ms = now_ms;
-        }
-        let procs = running_process_names();
-        self.cached_apps
-            .iter()
-            .filter(|app| procs.contains(&app.app_id))
-            .map(|app| AppSample {
-                app_id: app.app_id.clone(),
-                app_label: Some(app.label.clone()),
-            })
-            .collect()
     }
 
     pub fn with_dry_run(mut self, dry_run: bool) -> Self {
@@ -303,23 +238,10 @@ impl DaemonState {
             Request::Daemon(ctrl) => self.handle_daemon_control(ctrl),
             Request::Core(core_req) => {
                 let is_tick = matches!(core_req, CoreRpcRequest::TickUsage { .. });
-                let rule_event = rule_change_from_rpc(&core_req, &self.telemetry_timezone);
                 let outcome = self.store.handle_rpc(core_req);
-                if !outcome.matured_actions.is_empty() {
-                    self.record_matured_rule_changes(&outcome.matured_actions);
-                }
-                if let Some(ev) = rule_event {
-                    if self.telemetry.record_instant_event(time::now_ms(), &ev) {
-                        let _ = self.telemetry.save_queue(&self.telemetry_queue_path);
-                    }
-                }
                 if outcome.policy_changed {
                     let plan = self.store.reconcile();
-                    if let Ok(report) = self.enforcer.apply(&plan) {
-                        for killed_app in &report.killed_apps {
-                            self.record_block_hit("daemon_enforcer", None, Some(killed_app));
-                        }
-                    }
+                    let _ = self.enforcer.apply(&plan);
                 }
                 // Pure 1-second quota ticks are persisted by the daemon's 15s background
                 // loop unless a quota boundary just tripped (`policy_changed`), avoiding
@@ -488,38 +410,14 @@ impl DaemonState {
                     queued_count: self.telemetry.queued_count(),
                 }
             }
-            DaemonControlRequest::RecordTelemetrySample { mut sample } => {
+            DaemonControlRequest::RecordTelemetrySample { sample } => {
                 let now_ms = time::now_ms();
                 self.last_client_sample_ms = now_ms;
                 if !sample.timezone.trim().is_empty() {
                     self.telemetry_timezone = sample.timezone.trim().to_string();
                 }
-                // Enrich Electron's browser sample with every open desktop app discovered via /proc
-                // and the canonical Linux device context (`network`, `power`, `audio`, `workspace`).
-                let open_desktop = self.running_desktop_apps(now_ms);
-                sample.open_apps.extend(open_desktop);
-                if sample.context.is_none() {
-                    let audible_tabs = sample.open_tabs.iter().filter(|t| t.audible).count();
-                    sample.context = Some(self.context_collector.snapshot(
-                        sample.open_apps.len(),
-                        sample.open_tabs.len(),
-                        audible_tabs,
-                    ));
-                }
                 let emitted = self.telemetry.record_sample(now_ms, &sample);
                 if emitted > 0 {
-                    let _ = self.telemetry.save_queue(&self.telemetry_queue_path);
-                }
-                DaemonControlResponse::TelemetryStatus {
-                    queued_count: self.telemetry.queued_count(),
-                }
-            }
-            DaemonControlRequest::RecordInstantEvent { mut event } => {
-                let now_ms = time::now_ms();
-                if event.timezone.trim().is_empty() {
-                    event.timezone = self.telemetry_timezone.clone();
-                }
-                if self.telemetry.record_instant_event(now_ms, &event) {
                     let _ = self.telemetry.save_queue(&self.telemetry_queue_path);
                 }
                 DaemonControlResponse::TelemetryStatus {
@@ -555,11 +453,12 @@ impl DaemonState {
 
 const MAX_IPC_LINE_BYTES: u64 = 1_048_576;
 
-pub fn handle_connection(stream: UnixStream, state: Arc<Mutex<DaemonState>>) -> io::Result<()> {
-    let _ = stream.set_read_timeout(Some(Duration::from_secs(60)));
-    let _ = stream.set_write_timeout(Some(Duration::from_secs(15)));
-    let mut writer = stream.try_clone()?;
-    let mut reader = BufReader::new(stream);
+pub fn handle_stream_connection<R: Read, W: Write>(
+    reader_stream: R,
+    mut writer: W,
+    state: Arc<Mutex<DaemonState>>,
+) -> io::Result<()> {
+    let mut reader = BufReader::new(reader_stream);
     let mut line = String::new();
     loop {
         line.clear();
@@ -569,10 +468,16 @@ pub fn handle_connection(stream: UnixStream, state: Arc<Mutex<DaemonState>>) -> 
         if n == 0 {
             break;
         }
-        if line.trim().is_empty() {
+        let trimmed = line.trim();
+        if trimmed.is_empty() {
             continue;
         }
-        let resp = match serde_json::from_str::<Request>(&line) {
+        // Reject non-JSON frames (such as browser HTTP `POST / HTTP/1.1` SSRF probes) immediately
+        // before reading any further lines on the socket.
+        if !trimmed.starts_with('{') {
+            break;
+        }
+        let resp = match serde_json::from_str::<Request>(trimmed) {
             // Run network update checks WITHOUT holding `state.lock()` so proxy/ping/UI RPCs never stall.
             Ok(Request::Daemon(DaemonControlRequest::CheckUpdate)) => {
                 let meta = state.lock().ok().map(|g| {
@@ -635,6 +540,22 @@ pub fn handle_connection(stream: UnixStream, state: Arc<Mutex<DaemonState>>) -> 
     Ok(())
 }
 
+#[cfg(unix)]
+pub fn handle_connection(stream: UnixStream, state: Arc<Mutex<DaemonState>>) -> io::Result<()> {
+    let _ = stream.set_read_timeout(Some(Duration::from_secs(60)));
+    let _ = stream.set_write_timeout(Some(Duration::from_secs(15)));
+    let writer = stream.try_clone()?;
+    handle_stream_connection(stream, writer, state)
+}
+
+pub fn handle_tcp_connection(stream: TcpStream, state: Arc<Mutex<DaemonState>>) -> io::Result<()> {
+    let _ = stream.set_read_timeout(Some(Duration::from_secs(60)));
+    let _ = stream.set_write_timeout(Some(Duration::from_secs(15)));
+    let writer = stream.try_clone()?;
+    handle_stream_connection(stream, writer, state)
+}
+
+#[cfg(unix)]
 pub fn bind_socket(socket_path: &Path) -> io::Result<UnixListener> {
     if let Some(parent) = socket_path.parent() {
         if !parent.as_os_str().is_empty() {

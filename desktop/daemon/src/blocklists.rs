@@ -7,7 +7,7 @@ use std::sync::{Arc, Mutex};
 
 use dorabora_core::{expand_blocklist_sources, parse_and_merge_blocklists, time};
 
-use crate::DaemonState;
+use crate::{hide_console_window, DaemonState};
 
 /// Re-fetch each imported list at most once per 24 hours.
 pub const REFRESH_INTERVAL_MS: i64 = 24 * 3_600_000;
@@ -121,7 +121,8 @@ fn fetch_url_text(url: &str) -> Option<String> {
     if !is_safe_public_https_url(url) {
         return None;
     }
-    let out = Command::new("curl")
+    let mut cmd = Command::new("curl");
+    let out = hide_console_window(&mut cmd)
         .args([
             "-fsSL",
             "--compressed",

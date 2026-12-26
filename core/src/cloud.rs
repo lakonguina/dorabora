@@ -89,19 +89,18 @@ pub fn normalize_cloud_api_url(raw: &str) -> String {
     }
 }
 
-/// Builds a canonical URL query string for `GET /v1/stats/overview`.
-pub fn build_stats_overview_query(days: i32, platform: &str, state: &str) -> String {
-    let clamped_days = days.clamp(1, 365);
+/// Builds a canonical URL query string for `GET /v1/stats/overview` (strictly active focus).
+pub fn build_stats_overview_query(days: i32, platform: &str) -> String {
+    let clamped_days = days.clamp(1, 90);
     let norm_platform = match platform.trim().to_ascii_lowercase().as_str() {
+        "pc" => "pc",
         "linux" => "linux",
+        "macos" => "macos",
+        "windows" => "windows",
         "android" => "android",
         _ => "all",
     };
-    let norm_state = match state.trim().to_ascii_lowercase().as_str() {
-        "all" => "all",
-        _ => "active",
-    };
-    format!("days={clamped_days}&platform={norm_platform}&state={norm_state}")
+    format!("days={clamped_days}&platform={norm_platform}")
 }
 
 #[cfg(test)]
@@ -146,13 +145,14 @@ mod tests {
             normalize_cloud_api_url("http://insecure.example.com"),
             DEFAULT_CLOUD_API_URL
         );
+        assert_eq!(build_stats_overview_query(7, "pc"), "days=7&platform=pc");
         assert_eq!(
-            build_stats_overview_query(7, "linux", "active"),
-            "days=7&platform=linux&state=active"
+            build_stats_overview_query(30, "macos"),
+            "days=30&platform=macos"
         );
         assert_eq!(
-            build_stats_overview_query(0, "unknown", "weird"),
-            "days=1&platform=all&state=active"
+            build_stats_overview_query(0, "unknown"),
+            "days=1&platform=all"
         );
     }
 }

@@ -4,7 +4,7 @@
 //! `dorabora_daemon` and `dorabora_core_ffi` share one canonical implementation without
 //! variant duplication.
 
-use dorabora_core::telemetry::{ActivityEvent, ActivitySample, InstantEventInput, TelemetryConfig};
+use dorabora_core::telemetry::{ActivityEvent, ActivitySample, TelemetryConfig};
 use dorabora_core::{BlocklistPreset, CoreRpcRequest, CoreRpcResponse, ElementRule, ReconcilePlan};
 use serde::{Deserialize, Serialize};
 
@@ -39,9 +39,6 @@ pub enum DaemonControlRequest {
     },
     RecordTelemetrySample {
         sample: ActivitySample,
-    },
-    RecordInstantEvent {
-        event: InstantEventInput,
     },
     PeekTelemetryBatch {
         max: usize,

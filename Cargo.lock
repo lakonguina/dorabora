@@ -448,7 +448,7 @@ dependencies = [
 
 [[package]]
 name = "dorabora_daemon"
-version = "0.8.9"
+version = "0.9.0"
 dependencies = [
  "dorabora_core",
  "sentry",

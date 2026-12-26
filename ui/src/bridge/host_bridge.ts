@@ -154,16 +154,13 @@ export interface HostBridge {
   cloudSyncNow(): Promise<CloudAccountStatus | null>;
   cloudGetStatsOverview(params: {
     readonly days: number;
-    readonly platform: 'all' | 'linux' | 'android';
-    readonly state: 'active' | 'all';
+    readonly platform: 'all' | 'pc' | 'linux' | 'macos' | 'windows' | 'android';
     readonly flush?: boolean;
   }): Promise<CloudActivityOverview>;
   cloudAcceptTerms(version: string): Promise<CloudAccountStatus | null>;
   cloudEnableDesktopFocus(): Promise<CloudAccountStatus | null>;
   reportOpenTabs(payload: OpenTabsTelemetryPayload): void;
   openUsageAccessSettings(): Promise<void>;
-  openNotificationAccessSettings(): Promise<void>;
-  requestLocationPermission(): Promise<void>;
   setDefaultBrowser(): Promise<boolean>;
 
   // DEV sandbox actions (only active when `HostInfo.isDev === true`).
@@ -223,13 +220,10 @@ interface AndroidJsInterface {
   cloudGetStatsOverview?(
     days: number,
     platform: string,
-    state: string,
     flush: boolean,
   ): void;
   reportOpenTabsJson?(payloadJson: string): void;
   openUsageAccessSettings?(): void;
-  openNotificationAccessSettings?(): void;
-  requestLocationPermission?(): void;
   setDefaultBrowser?(): void;
   completeUninstall?(): boolean;
   closeApp?(): void;
@@ -516,8 +510,7 @@ abstract class BaseHostBridge implements HostBridge {
   }
   cloudGetStatsOverview(_params: {
     readonly days: number;
-    readonly platform: 'all' | 'linux' | 'android';
-    readonly state: 'active' | 'all';
+    readonly platform: 'all' | 'pc' | 'linux' | 'macos' | 'windows' | 'android';
     readonly flush?: boolean;
   }): Promise<CloudActivityOverview> {
     return Promise.reject(new Error('Activity stats unavailable on this host'));
@@ -530,12 +523,6 @@ abstract class BaseHostBridge implements HostBridge {
   }
   reportOpenTabs(_payload: OpenTabsTelemetryPayload): void {}
   openUsageAccessSettings(): Promise<void> {
-    return Promise.resolve();
-  }
-  openNotificationAccessSettings(): Promise<void> {
-    return Promise.resolve();
-  }
-  requestLocationPermission(): Promise<void> {
     return Promise.resolve();
   }
   setDefaultBrowser(): Promise<boolean> {
@@ -801,16 +788,6 @@ class AndroidHostBridge extends BaseHostBridge {
     return Promise.resolve();
   }
 
-  override openNotificationAccessSettings(): Promise<void> {
-    this.android.openNotificationAccessSettings?.();
-    return Promise.resolve();
-  }
-
-  override requestLocationPermission(): Promise<void> {
-    this.android.requestLocationPermission?.();
-    return Promise.resolve();
-  }
-
   override setDefaultBrowser(): Promise<boolean> {
     this.android.setDefaultBrowser?.();
     return Promise.resolve(true);
@@ -854,8 +831,7 @@ class AndroidHostBridge extends BaseHostBridge {
 
   override cloudGetStatsOverview(params: {
     readonly days: number;
-    readonly platform: 'all' | 'linux' | 'android';
-    readonly state: 'active' | 'all';
+    readonly platform: 'all' | 'pc' | 'linux' | 'macos' | 'windows' | 'android';
     readonly flush?: boolean;
   }): Promise<CloudActivityOverview> {
     return new Promise((resolve, reject) => {
@@ -871,7 +847,6 @@ class AndroidHostBridge extends BaseHostBridge {
       this.android.cloudGetStatsOverview(
         params.days,
         params.platform,
-        params.state,
         Boolean(params.flush),
       );
     });
@@ -1048,8 +1023,8 @@ class ChromeExtensionHostBridge extends BaseHostBridge {
       .catch(() => null);
     return {
       platform: 'desktop',
-      appVersion: resp?.appVersion ?? '0.8.9',
-      coreVersion: resp?.coreVersion ?? '0.8.9',
+      appVersion: resp?.appVersion ?? '0.9.0',
+      coreVersion: resp?.coreVersion ?? '0.9.0',
       isDev: Boolean(resp?.isDev),
       enforcementActive: resp?.enforcementActive ?? true,
       enforcementSummary:
@@ -1061,7 +1036,7 @@ class ChromeExtensionHostBridge extends BaseHostBridge {
   override async getMeta(): Promise<CoreMeta> {
     const resp = await this.dispatchCoreRpc({op: 'get_desktop_meta'});
     return {
-      core_version: String(resp['core_version'] ?? '0.8.9'),
+      core_version: String(resp['core_version'] ?? '0.9.0'),
       element_catalog: Array.isArray(resp['element_catalog'])
         ? (resp['element_catalog'] as CoreMeta['element_catalog'])
         : [],
@@ -1178,8 +1153,7 @@ class ChromeExtensionHostBridge extends BaseHostBridge {
 
   override async cloudGetStatsOverview(params: {
     readonly days: number;
-    readonly platform: 'all' | 'linux' | 'android';
-    readonly state: 'active' | 'all';
+    readonly platform: 'all' | 'pc' | 'linux' | 'macos' | 'windows' | 'android';
     readonly flush?: boolean;
   }): Promise<CloudActivityOverview> {
     const resp = await this.runtime.sendMessage<{

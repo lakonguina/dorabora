@@ -111,15 +111,15 @@ export class StoreController {
 
   hostInfo: HostInfo = {
     platform: 'desktop',
-    appVersion: '0.8.9',
-    coreVersion: '0.8.9',
+    appVersion: '0.9.0',
+    coreVersion: '0.9.0',
     isDev: false,
     enforcementActive: true,
     enforcementSummary: '',
   };
 
   meta: CoreMeta = {
-    core_version: '0.8.9',
+    core_version: '0.9.0',
     element_catalog: [],
     delay_choices: [0, 5, 10, 20, 30, 60, 120, 360, 720, 1440],
     blocklist_presets: [],
@@ -188,13 +188,11 @@ export class StoreController {
   cloudBusy = false;
   cloudError = '';
   termsCheckboxChecked = false;
-  contextPromptDismissed = false;
   activityOverview: CloudActivityOverview | null = null;
   activityLoading = false;
   activityError = '';
   activityDays = 7;
-  activityPlatform: 'all' | 'linux' | 'android' = 'all';
-  activityState: 'active' | 'all' = 'active';
+  activityPlatform: 'all' | 'pc' | 'android' = 'all';
   activityFilter = '';
   activityPage = 1;
   hoveredDailyIndex: number | null = null;
@@ -686,19 +684,6 @@ export class StoreController {
 
   nextActivityLoadSeq(): number {
     return ++this.activityLoadSeq;
-  }
-
-  dismissContextOnboarding(): void {
-    this.contextPromptDismissed = true;
-    this.emitChange();
-  }
-
-  async openNotificationAccessSettings(): Promise<void> {
-    await this.bridge.openNotificationAccessSettings();
-  }
-
-  async requestLocationPermission(): Promise<void> {
-    await this.bridge.requestLocationPermission();
   }
 
   async openUsageAccessSettings(): Promise<void> {

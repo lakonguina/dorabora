@@ -36,6 +36,12 @@ async function resolveCoreCloudDefaults() {
   };
 }
 
+function resolveDesktopPlatform(hostInfo) {
+  const p = String(hostInfo?.osPlatform || '').toLowerCase();
+  if (p === 'macos' || p === 'windows') return p;
+  return 'linux';
+}
+
 export async function getOrCreateDeviceId(prefetchedHostInfo = null) {
   const { cloudDeviceId } = await chrome.storage.local.get('cloudDeviceId');
   if (typeof cloudDeviceId === 'string' && cloudDeviceId.length >= 8) {
@@ -43,6 +49,7 @@ export async function getOrCreateDeviceId(prefetchedHostInfo = null) {
   }
   const hostInfo =
     prefetchedHostInfo || (await sendDaemonRpc({ nmh_op: 'nmh_host_info' }));
+  const osPlat = resolveDesktopPlatform(hostInfo);
   const rawHost = String(hostInfo?.hostname || 'pc')
     .toLowerCase()
     .replace(/[^a-z0-9-]/g, '')
@@ -52,7 +59,7 @@ export async function getOrCreateDeviceId(prefetchedHostInfo = null) {
   const hex = Array.from(randBytes, (b) =>
     b.toString(16).padStart(2, '0'),
   ).join('');
-  const created = `linux-${rawHost || 'pc'}-${hex}`;
+  const created = `${osPlat}-${rawHost || 'pc'}-${hex}`;
   await chrome.storage.local.set({ cloudDeviceId: created });
   return created;
 }
@@ -138,8 +145,6 @@ export async function buildCloudStatus() {
     lastSyncMs,
     lastSyncError,
     usageAccessGranted: true,
-    notificationAccessGranted: true,
-    locationGranted: true,
     desktopFocusGranted: focusInfo?.desktopFocusGranted ?? true,
     desktopFocusNeedsRelogin: Boolean(focusInfo?.desktopFocusNeedsRelogin),
     termsAcceptedVersion: prefs.termsAcceptedVersion || null,
@@ -231,9 +236,9 @@ async function registerCloudDevice() {
       },
       body: JSON.stringify({
         deviceId,
-        name: hostInfo?.hostname || 'Linux PC',
-        platform: 'linux',
-        osVersion: hostInfo?.osVersion || 'Linux',
+        name: hostInfo?.hostname || 'Desktop',
+        platform: resolveDesktopPlatform(hostInfo),
+        osVersion: hostInfo?.osVersion || 'Desktop',
         appVersion: manifest.version,
         timezone: Intl.DateTimeFormat().resolvedOptions().timeZone || 'UTC',
       }),
@@ -419,9 +424,9 @@ export async function syncTelemetryToCloud() {
         },
         body: JSON.stringify({
           deviceId,
-          platform: 'linux',
+          platform: resolveDesktopPlatform(hostInfo),
           appVersion: manifest.version,
-          osVersion: hostInfo?.osVersion || 'Linux',
+          osVersion: hostInfo?.osVersion || 'Desktop',
           events,
         }),
         signal: AbortSignal.timeout(FETCH_TIMEOUT_MS),
@@ -479,7 +484,6 @@ export async function syncTelemetryToCloud() {
 export async function fetchCloudStatsOverview({
   days = 7,
   platform = 'all',
-  state = 'active',
   flush = false,
 } = {}) {
   const { defaultApiUrl } = await resolveCoreCloudDefaults();
@@ -499,7 +503,7 @@ export async function fetchCloudStatsOverview({
       signal: AbortSignal.timeout(FETCH_TIMEOUT_MS),
     }).catch(() => {});
   }
-  const qs = buildStatsOverviewQuery({ days, platform, state });
+  const qs = buildStatsOverviewQuery({ days, platform });
   const res = await fetch(`${api}/v1/stats/overview?${qs}`, {
     headers: { authorization: `Bearer ${token}` },
     signal: AbortSignal.timeout(15_000),

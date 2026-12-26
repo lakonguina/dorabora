@@ -62,12 +62,16 @@ test('Cloud API URL and stats query normalizers match dorabora_core::cloud', () 
   );
 
   assert.equal(
-    buildStatsOverviewQuery({ days: 30, platform: 'linux', state: 'all' }),
-    'days=30&platform=linux&state=all',
+    buildStatsOverviewQuery({ days: 30, platform: 'pc' }),
+    'days=30&platform=pc',
   );
   assert.equal(
-    buildStatsOverviewQuery({ days: -5, platform: 'invalid', state: 'bad' }),
-    'days=1&platform=all&state=active',
+    buildStatsOverviewQuery({ days: 14, platform: 'macos' }),
+    'days=14&platform=macos',
+  );
+  assert.equal(
+    buildStatsOverviewQuery({ days: -5, platform: 'invalid' }),
+    'days=1&platform=all',
   );
 });
 

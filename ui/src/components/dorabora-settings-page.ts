@@ -501,57 +501,6 @@ function renderAccountSettings(
           `
         : nothing}
 
-      ${store.hostInfo.platform === 'android' &&
-      cloud.notificationAccessGranted === false
-        ? html`
-            <div class="cr-row" style="justify-content:space-between;gap:12px">
-              <div class="cr-row-body">
-                <div class="cr-row-title">Notification triggers</div>
-                <div
-                  class="cr-row-subtitle"
-                  style="white-space:normal;text-wrap:pretty"
-                >
-                  Records only which app sent a notification and when (never
-                  message text).
-                </div>
-              </div>
-              <button
-                type="button"
-                class="cr-btn cr-btn-outline"
-                style="flex-shrink:0"
-                @click=${() => void store.openNotificationAccessSettings()}
-              >
-                Enable
-              </button>
-            </div>
-          `
-        : nothing}
-
-      ${store.hostInfo.platform === 'android' && cloud.locationGranted === false
-        ? html`
-            <div class="cr-row" style="justify-content:space-between;gap:12px">
-              <div class="cr-row-body">
-                <div class="cr-row-title">Coarse location context</div>
-                <div
-                  class="cr-row-subtitle"
-                  style="white-space:normal;text-wrap:pretty"
-                >
-                  Passive ~110 m zone only (0% extra battery) to separate home,
-                  work, and commute.
-                </div>
-              </div>
-              <button
-                type="button"
-                class="cr-btn cr-btn-outline"
-                style="flex-shrink:0"
-                @click=${() => void store.requestLocationPermission()}
-              >
-                Allow
-              </button>
-            </div>
-          `
-        : nothing}
-
       ${cloud.isDefaultBrowser === false
         ? html`
             <div class="cr-row" style="justify-content:space-between;gap:12px">

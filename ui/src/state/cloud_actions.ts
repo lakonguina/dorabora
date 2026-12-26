@@ -9,7 +9,6 @@ import {isNavigableWebUrl, parseInternalPage} from '../utils/url.ts';
 export type OnboardingGateStep =
   | 'terms'
   | 'android-usage'
-  | 'android-context'
   | 'desktop-focus'
   | null;
 
@@ -31,14 +30,6 @@ export function computeOnboardingGateStep(
     cloud.usageAccessGranted === false
   ) {
     return 'android-usage';
-  }
-  if (
-    store.hostInfo.platform === 'android' &&
-    !store.contextPromptDismissed &&
-    (cloud.notificationAccessGranted === false ||
-      cloud.locationGranted === false)
-  ) {
-    return 'android-context';
   }
   if (
     store.hostInfo.platform === 'desktop' &&
@@ -64,20 +55,9 @@ export function reportOpenTabsForTelemetry(store: StoreController): void {
           url: active.url,
           title: active.title,
           incognito: active.incognito,
-          referrerHost: active.referrerHost || 'direct',
-          audible: active.audible,
         }
       : null;
-  const openTabs = store.tabs
-    .filter((t) => isNavigableWebUrl(t.url))
-    .map((t) => ({
-      url: t.url,
-      title: t.title,
-      incognito: t.incognito,
-      referrerHost: t.referrerHost || 'direct',
-      audible: t.audible,
-    }));
-  store.bridge.reportOpenTabs({activeTab, openTabs});
+  store.bridge.reportOpenTabs({activeTab});
 }
 
 export async function cloudAcceptTermsAction(
@@ -240,7 +220,6 @@ export async function loadActivityOverviewAction(
   const params = {
     days: store.activityDays,
     platform: store.activityPlatform,
-    state: store.activityState,
   };
   store.activityLoading = true;
   store.activityError = '';

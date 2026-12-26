@@ -1,7 +1,8 @@
-name: desktop-linux
+name: desktop-release
 
-# Fast Rust + WebUI CI check on branch pushes (~25s), and full Pure Chromium Linux
-# packaging (.deb + .AppImage) on release tags (v*, desktop-v*) or manual workflow_dispatch.
+# Ultra-fast CI (~25s Ubuntu-only check) on normal branch pushes, and parallel
+# Pure Chromium packaging across Linux (.deb + .AppImage), macOS (arm64 + x64 .dmg),
+# and Windows (x64 Setup .exe + .zip) ONLY on release tags (v*, desktop-v*) or manual dispatch.
 on:
   workflow_dispatch:
   push:
@@ -21,7 +22,7 @@ permissions:
   contents: write
 
 concurrency:
-  group: desktop-linux-${{ github.ref }}
+  group: desktop-${{ github.ref }}
   cancel-in-progress: ${{ !startsWith(github.ref, 'refs/tags/') }}
 
 env:
@@ -83,7 +84,7 @@ jobs:
           wait "${PID_RUST}"
           wait "${PID_UI}"
 
-      - name: Cache Pure Chromium snapshot & AppImage tooling
+      - name: Cache Pure Chromium Linux snapshot & AppImage tooling
         if: startsWith(github.ref, 'refs/tags/') || github.event_name == 'workflow_dispatch'
         uses: actions/cache@v4
         with:
@@ -130,7 +131,7 @@ jobs:
             desktop/release/dorabora.crx
             desktop/release/updates.xml
 
-      - name: Attach packages to GitHub Release (on tag v* or desktop-v*)
+      - name: Attach Linux packages to GitHub Release
         if: startsWith(github.ref, 'refs/tags/v') || startsWith(github.ref, 'refs/tags/desktop-v')
         uses: softprops/action-gh-release@v2
         with:
@@ -140,3 +141,110 @@ jobs:
             desktop/release/*.AppImage
             desktop/release/dorabora.crx
             desktop/release/updates.xml
+
+  build-macos:
+    if: startsWith(github.ref, 'refs/tags/') || github.event_name == 'workflow_dispatch'
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Setup Rust toolchain (arm64 + x64)
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-apple-darwin,x86_64-apple-darwin
+
+      - uses: Swatinem/rust-cache@v2
+
+      - name: Setup pnpm
+        uses: pnpm/action-setup@v4
+        with:
+          version: 10
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: pnpm
+          cache-dependency-path: ui/pnpm-lock.yaml
+
+      - name: Cache Pure Chromium macOS snapshots (arm64 + x64)
+        uses: actions/cache@v4
+        with:
+          path: ~/.cache/dorabora/chromium-macos
+          key: pure-chromium-macos-v1
+
+      - name: Build Pure Chromium macOS .dmg packages (arm64 & x64)
+        env:
+          SENTRY_DSN_DAEMON: ${{ secrets.SENTRY_DSN_DAEMON }}
+          VITE_SENTRY_DSN: ${{ secrets.SENTRY_DSN_DESKTOP }}
+          SKIP_UI_TESTS: '1'
+        run: |
+          pnpm --dir ui install --frozen-lockfile
+          chmod +x scripts/build-macos-packages.sh scripts/build-extension.sh scripts/build-ui.sh
+          ./scripts/build-macos-packages.sh
+
+      - name: Upload macOS packages as workflow artifacts (manual dispatch)
+        if: github.event_name == 'workflow_dispatch'
+        uses: actions/upload-artifact@v4
+        with:
+          name: dorabora-macos
+          path: desktop/release/*_macos_*.dmg
+
+      - name: Attach macOS packages to GitHub Release
+        if: startsWith(github.ref, 'refs/tags/v') || startsWith(github.ref, 'refs/tags/desktop-v')
+        uses: softprops/action-gh-release@v2
+        with:
+          prerelease: ${{ startsWith(github.ref, 'refs/tags/desktop-v') }}
+          files: desktop/release/*_macos_*.dmg
+
+  build-windows:
+    if: startsWith(github.ref, 'refs/tags/') || github.event_name == 'workflow_dispatch'
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Setup Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+
+      - uses: Swatinem/rust-cache@v2
+
+      - name: Setup pnpm
+        uses: pnpm/action-setup@v4
+        with:
+          version: 10
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: pnpm
+          cache-dependency-path: ui/pnpm-lock.yaml
+
+      - name: Cache Pure Chromium Windows x64 snapshot
+        uses: actions/cache@v4
+        with:
+          path: ~/.cache/dorabora/chromium-win
+          key: pure-chromium-win64-v1
+
+      - name: Build Pure Chromium Windows Setup .exe & portable .zip
+        shell: pwsh
+        env:
+          SENTRY_DSN_DAEMON: ${{ secrets.SENTRY_DSN_DAEMON }}
+          VITE_SENTRY_DSN: ${{ secrets.SENTRY_DSN_DESKTOP }}
+        run: ./scripts/build-windows-package.ps1
+
+      - name: Upload Windows packages as workflow artifacts (manual dispatch)
+        if: github.event_name == 'workflow_dispatch'
+        uses: actions/upload-artifact@v4
+        with:
+          name: dorabora-windows-x86_64
+          path: |
+            desktop/release/Dorabora_Setup_*_windows_x64.exe
+            desktop/release/Dorabora_*_windows_x64.zip
+
+      - name: Attach Windows packages to GitHub Release
+        if: startsWith(github.ref, 'refs/tags/v') || startsWith(github.ref, 'refs/tags/desktop-v')
+        uses: softprops/action-gh-release@v2
+        with:
+          prerelease: ${{ startsWith(github.ref, 'refs/tags/desktop-v') }}
+          files: |
+            desktop/release/Dorabora_Setup_*_windows_x64.exe
+            desktop/release/Dorabora_*_windows_x64.zip
