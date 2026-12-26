@@ -76,6 +76,7 @@ export interface ServiceDef {
   readonly packages: readonly string[];
   readonly linux_apps: readonly string[];
   readonly domain: string | null;
+  readonly category?: string;
 }
 
 /** Hideable cosmetic element backed by a bundled CSS/JS rule in `dorabora_core`. */
@@ -83,12 +84,14 @@ export interface ElementRule {
   readonly site: string;
   readonly name: string;
   readonly ext_id: string;
+  readonly category?: string;
 }
 
 /** Built-in hosts blocklist preset. */
 export interface BlocklistPreset {
   readonly label: string;
   readonly url: string;
+  readonly category?: string;
 }
 
 /** Saved browser bookmark entry (with optional folder name). */

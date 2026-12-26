@@ -257,15 +257,16 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
     if (message.type === 'import_blocklist_url') {
       try {
         const cleanUrl = String(message.url || '').trim();
-        const rawText = await fetchBoundedText(cleanUrl, 20_000);
         const resp = await sendDaemonRpc({
-          op: 'import_blocklist_text',
+          op: 'import_blocklist_url',
           name: String(message.name || '').trim() || 'Imported list',
-          source_url: cleanUrl,
-          raw_text: rawText,
+          url: cleanUrl,
           target_list_id: message.targetListId || null,
         });
-        if (resp?.status === 'snapshot' && resp.snapshot) {
+        if (
+          (resp?.status === 'snapshot' || resp?.status === 'created_list') &&
+          resp.snapshot
+        ) {
           await applySnapshotState(resp.snapshot);
           sendResponse({ ok: true, snapshot: resp.snapshot });
           return;

@@ -21,9 +21,11 @@ import {
   formatScheduleSummary,
   formatVisitTime,
   groupHistoryByDay,
+  inferWebsiteCategory,
   isFacetActive,
   isSystemUtilityApp,
   minutesToHhMm,
+  WEBSITE_CATEGORIES,
 } from '../utils/format.ts';
 import {faviconUrl, hostOf, looksLikeUrl} from '../utils/url.ts';
 import {renderActivityDashboard} from './dorabora-activity-page.ts';
@@ -86,19 +88,24 @@ export function renderWebsiteIconTile(domain: string | null): TemplateResult {
   `;
 }
 
-/** Renders a Material 3 Search Field with accessible clear button. */
+/** Renders a Material 3 Search Field with a single accessible clear button. */
 export function renderMaterialSearchField(
   placeholder: string,
   value: string,
   onInput: (next: string) => void,
 ): TemplateResult {
   return html`
-    <div class="cr-search-box">
-      <span style="color:var(--cr-text-muted)">${CHROME_ICONS.search}</span>
+    <search class="cr-search-box">
+      <span aria-hidden="true" style="color:var(--cr-text-muted)">
+        ${CHROME_ICONS.search}
+      </span>
       <input
         type="search"
         aria-label=${placeholder}
         placeholder=${placeholder}
+        autocorrect="off"
+        autocapitalize="none"
+        spellcheck="false"
         .value=${value}
         @input=${(e: Event) => onInput((e.target as HTMLInputElement).value)}
       />
@@ -115,7 +122,7 @@ export function renderMaterialSearchField(
             </button>
           `
         : nothing}
-    </div>
+    </search>
   `;
 }
 
@@ -531,7 +538,13 @@ function renderListMemberRow(
   snap: Snapshot,
   facet: string,
 ): TemplateResult {
-  const info = formatFacetLabel(facet, snap, store.installedApps);
+  const info = formatFacetLabel(
+    facet,
+    snap,
+    store.installedApps,
+    store.meta.element_catalog,
+    store.meta.blocklist_presets,
+  );
   const active = isFacetActive(facet, snap);
   let pendingAt: number | undefined;
   if (facet.startsWith('app:')) {
@@ -574,6 +587,9 @@ function renderListMemberRow(
   const ownWin = snap.windows[facet];
   const ownQuota = snap.quotas[facet];
   const subtitleParts: string[] = [info.kind];
+  if (info.category && info.category !== info.kind) {
+    subtitleParts.push(info.category);
+  }
   if (facet.startsWith('import:')) {
     const count = snap.list_import_counts[facet.slice(7)] ?? 0;
     subtitleParts.push(`${count.toLocaleString()} sites`);
@@ -674,14 +690,26 @@ function renderDraftListRulePicker(
   ).length;
 
   const tab = store.listRulePickerTab;
+  const activeCat = store.listRulePickerCategory;
   const q = store.listRulePickerQuery;
 
-  const webServices = buildUnifiedServices(
+  const allWebServices = buildUnifiedServices(
     snap,
     store.installedApps,
     store.hostInfo.platform,
     q,
+    store.meta.element_catalog,
   ).filter((s) => s.domain !== null);
+
+  const webServices = activeCat
+    ? allWebServices.filter((svc) => {
+        if (svc.category === activeCat) return true;
+        return store.meta.element_catalog.some(
+          (e) =>
+            e.site === svc.domain && (e.category ?? svc.category) === activeCat,
+        );
+      })
+    : allWebServices;
 
   const trimmedQuery = q.trim();
   const customCleanPattern = looksLikeUrl(trimmedQuery)
@@ -817,7 +845,38 @@ function renderDraftListRulePicker(
         </button>
       </div>
 
-      ${tab === 'apps'
+      ${tab === 'websites'
+        ? html`
+            <div
+              class="cr-filter-pills"
+              role="group"
+              aria-label="Filter websites and feeds by category"
+            >
+              <button
+                type="button"
+                class="cr-filter-pill ${activeCat === '' ? 'selected' : ''}"
+                aria-pressed=${activeCat === '' ? 'true' : 'false'}
+                @click=${() => store.setListRulePickerCategory('')}
+              >
+                All
+              </button>
+              ${WEBSITE_CATEGORIES.map(
+                (cat) => html`
+                  <button
+                    type="button"
+                    class="cr-filter-pill ${activeCat === cat
+                      ? 'selected'
+                      : ''}"
+                    aria-pressed=${activeCat === cat ? 'true' : 'false'}
+                    @click=${() => store.setListRulePickerCategory(cat)}
+                  >
+                    ${cat}
+                  </button>
+                `,
+              )}
+            </div>
+          `
+        : tab === 'apps'
         ? html`
             <div style="display:flex;justify-content:flex-end">
               <button
@@ -858,11 +917,26 @@ function renderDraftListRulePicker(
                     const inList = alreadyInList.has(customFacet);
                     const inOther = otherListNameByFacet.get(customFacet);
                     const inDraft = draft.has(customFacet);
+                    const customCat = inferWebsiteCategory(
+                      hostOf(customCleanPattern),
+                      snap.services,
+                    );
                     return html`
                       <div class="cr-row">
                         ${renderWebsiteIconTile(hostOf(customCleanPattern))}
                         <div class="cr-row-body">
-                          <div class="cr-row-title">${customCleanPattern}</div>
+                          <div class="cr-row-title-line">
+                            <span class="cr-row-title"
+                              >${customCleanPattern}</span
+                            >
+                            <span
+                              class="cr-cat-badge ${customCat === 'Adult & NSFW'
+                                ? 'is-adult'
+                                : ''}"
+                            >
+                              ${customCat}
+                            </span>
+                          </div>
                           <div class="cr-row-subtitle">Custom URL rule</div>
                         </div>
                         <button
@@ -899,14 +973,30 @@ function renderDraftListRulePicker(
                     const webInList = alreadyInList.has(webFacet);
                     const webInOther = otherListNameByFacet.get(webFacet);
                     const webInDraft = draft.has(webFacet);
-                    const elems = store.meta.element_catalog.filter(
+                    const allSiteElems = store.meta.element_catalog.filter(
                       (e) => e.site === domain,
                     );
+                    const elems =
+                      activeCat && svc.category !== activeCat
+                        ? allSiteElems.filter(
+                            (e) => (e.category ?? svc.category) === activeCat,
+                          )
+                        : allSiteElems;
                     return html`
                       <div class="cr-row" style="flex-wrap:wrap;gap:10px">
                         ${renderWebsiteIconTile(domain)}
                         <div class="cr-row-body">
-                          <div class="cr-row-title">${svc.label}</div>
+                          <div class="cr-row-title-line">
+                            <span class="cr-row-title">${svc.label}</span>
+                            <span
+                              class="cr-cat-badge ${svc.category ===
+                              'Adult & NSFW'
+                                ? 'is-adult'
+                                : ''}"
+                            >
+                              ${svc.category}
+                            </span>
+                          </div>
                           <div class="cr-row-subtitle">${domain}</div>
                         </div>
                         <button
@@ -930,6 +1020,7 @@ function renderDraftListRulePicker(
                               <div class="cr-picker-subchips">
                                 ${elems.map((e) => {
                                   const ef = `elem:${e.site}|${e.name}`;
+                                  const elemCat = e.category ?? svc.category;
                                   const elemInList = alreadyInList.has(ef);
                                   const elemInOther =
                                     otherListNameByFacet.get(ef);
@@ -937,23 +1028,32 @@ function renderDraftListRulePicker(
                                   return html`
                                     <button
                                       type="button"
-                                      class="cr-choice-chip ${elemInList ||
+                                      class="cr-choice-chip cr-filter-chip-item ${elemInList ||
                                       elemInDraft
                                         ? 'selected'
                                         : ''}"
-                                      style="height:28px;font-size:12px;padding:0 10px"
                                       ?disabled=${elemInList ||
                                       Boolean(elemInOther)}
                                       @click=${() =>
                                         store.toggleDraftListFacet(ef)}
                                     >
-                                      ${elemInOther
-                                        ? `Hide ${e.name} · In "${elemInOther}"`
-                                        : `${
-                                            elemInList || elemInDraft
-                                              ? '✓ '
-                                              : '+ '
-                                          }Hide ${e.name}`}
+                                      <span>
+                                        ${elemInOther
+                                          ? `Hide ${e.name} · In "${elemInOther}"`
+                                          : `${
+                                              elemInList || elemInDraft
+                                                ? '✓ '
+                                                : '+ '
+                                            }Hide ${e.name}`}
+                                      </span>
+                                      <span
+                                        class="cr-chip-cat ${elemCat ===
+                                        'Adult & NSFW'
+                                          ? 'is-adult'
+                                          : ''}"
+                                      >
+                                        ${elemCat}
+                                      </span>
                                     </button>
                                   `;
                                 })}
@@ -1043,6 +1143,10 @@ function renderDraftListRulePicker(
                   const count = existingImp
                     ? (snap.list_import_counts[existingImp.id] ?? 0)
                     : 0;
+                  const presetCat = preset.category ?? 'Custom';
+                  const isMega =
+                    preset.url.includes('nsfw.oisd.nl') ||
+                    preset.url.includes('hagezi');
                   return html`
                     <div
                       class="cr-row ${lockedElsewhere ? '' : 'clickable'}"
@@ -1056,11 +1160,22 @@ function renderDraftListRulePicker(
                         ${CHROME_ICONS.shieldCheck}
                       </span>
                       <div class="cr-row-body">
-                        <div class="cr-row-title">${preset.label}</div>
+                        <div class="cr-row-title-line">
+                          <span class="cr-row-title">${preset.label}</span>
+                          <span
+                            class="cr-cat-badge ${presetCat === 'Adult & NSFW'
+                              ? 'is-adult'
+                              : ''}"
+                          >
+                            ${presetCat}
+                          </span>
+                        </div>
                         <div class="cr-row-subtitle">
                           ${existingImp
-                            ? `Blocklist · ${count.toLocaleString()} sites`
-                            : 'Ready-made website blocklist'}
+                            ? `Blocklist · ${count.toLocaleString()} sites · Auto-updated daily`
+                            : isMega
+                              ? '600,000+ global & local sites · Auto-updated daily'
+                              : 'Ready-made website blocklist · Auto-updated daily'}
                         </div>
                       </div>
                       <button

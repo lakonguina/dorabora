@@ -2,12 +2,17 @@
 
 use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::fs;
-use std::io;
-use std::path::Path;
+use std::io::{self, Write};
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex};
 
-use crate::catalog::{default_services, ServiceDef, BUNDLED_NITTER_LIST, NITTER_SOURCE_URL};
+use crate::catalog::{
+    default_services, ServiceDef, BUNDLED_NITTER_LIST, GAMBLING_MEGALIST_PRIMARY_URL,
+    LEGACY_STEVENBLACK_GAMBLING_URL, LEGACY_STEVENBLACK_PORN_URL, NITTER_SOURCE_URL,
+    PORN_MEGALIST_PRIMARY_URL,
+};
 use crate::cosmetics::build_cosmetic_script;
-use crate::imported::{parse_blocklist, suffix_match, suffix_match_btree};
+use crate::imported::{parse_blocklist, suffix_match};
 use crate::model::{
     Bookmark, DownloadEntry, HistoryEntry, PendingAction, PendingKind, ReconcilePlan, RuleList,
     ScheduleKeys, Snapshot, StoreState, Window, DEFAULT_LIST_ID,
@@ -18,6 +23,64 @@ use crate::url_rules;
 
 const SCHED_SEP: char = '\u{001E}';
 
+#[derive(Debug, Default)]
+struct SidecarTracker {
+    inner: Mutex<(BTreeSet<String>, BTreeSet<String>)>,
+}
+
+impl Clone for SidecarTracker {
+    fn clone(&self) -> Self {
+        let cloned = self
+            .inner
+            .lock()
+            .map(|g| g.clone())
+            .unwrap_or_else(|_| (BTreeSet::new(), BTreeSet::new()));
+        Self {
+            inner: Mutex::new(cloned),
+        }
+    }
+}
+
+impl SidecarTracker {
+    fn mark_dirty(&self, list_id: &str) {
+        if let Ok(mut g) = self.inner.lock() {
+            g.1.remove(list_id);
+            g.0.insert(list_id.to_string());
+        }
+    }
+
+    fn mark_removed(&self, list_id: &str) {
+        if let Ok(mut g) = self.inner.lock() {
+            g.0.remove(list_id);
+            g.1.insert(list_id.to_string());
+        }
+    }
+
+    fn take(&self) -> (BTreeSet<String>, BTreeSet<String>) {
+        if let Ok(mut g) = self.inner.lock() {
+            std::mem::take(&mut *g)
+        } else {
+            (BTreeSet::new(), BTreeSet::new())
+        }
+    }
+}
+
+fn is_safe_sidecar_id(id: &str) -> bool {
+    !id.is_empty()
+        && id.len() <= 96
+        && id
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-')
+}
+
+fn sidecar_dir_for(state_path: &Path) -> PathBuf {
+    state_path
+        .parent()
+        .filter(|p| !p.as_os_str().is_empty())
+        .unwrap_or_else(|| Path::new("."))
+        .join("imported")
+}
+
 /// Persistent state + self-commitment rules (Pluckeye-style):
 /// - **Tighten** (block, add rule, narrow window, lower quota, raise delay) -> immediate.
 /// - **Loosen** (unblock, remove rule, widen window, raise quota, lower delay) -> deferred by
@@ -25,7 +88,11 @@ const SCHED_SEP: char = '\u{001E}';
 #[derive(Debug, Clone)]
 pub struct Store {
     state: StoreState,
+    imported_domains: BTreeMap<String, HashSet<String>>,
     import_cache: Option<HashSet<String>>,
+    import_generation: u64,
+    firewall_cache: Option<(BTreeSet<String>, u64, Arc<HashSet<String>>)>,
+    sidecars: SidecarTracker,
     services_seeded: bool,
     dev_delay_seconds_cap: Option<i64>,
 }
@@ -40,7 +107,11 @@ impl Store {
     pub fn new() -> Self {
         let mut s = Self {
             state: StoreState::default(),
+            imported_domains: BTreeMap::new(),
             import_cache: None,
+            import_generation: 0,
+            firewall_cache: None,
+            sidecars: SidecarTracker::default(),
             services_seeded: false,
             dev_delay_seconds_cap: None,
         };
@@ -48,15 +119,47 @@ impl Store {
         s
     }
 
-    pub fn from_state(state: StoreState) -> Self {
+    pub fn from_state(mut state: StoreState) -> Self {
+        let inline_imports = std::mem::take(&mut state.imported_domains);
+        let sidecars = SidecarTracker::default();
+        for id in inline_imports.keys() {
+            sidecars.mark_dirty(id);
+        }
         let mut s = Self {
             state,
+            imported_domains: inline_imports,
             import_cache: None,
+            import_generation: 1,
+            firewall_cache: None,
+            sidecars,
             services_seeded: false,
             dev_delay_seconds_cap: None,
         };
         s.ensure_default_list();
+        s.migrate_legacy_preset_urls();
         s
+    }
+
+    fn migrate_legacy_preset_urls(&mut self) -> bool {
+        let mut migrated = false;
+        for list in &mut self.state.rule_lists {
+            if list.source_url.as_deref() == Some(LEGACY_STEVENBLACK_PORN_URL) {
+                list.source_url = Some(PORN_MEGALIST_PRIMARY_URL.to_string());
+                if list.name == "No porn" {
+                    list.name = "No porn (Global mega-list)".to_string();
+                }
+                self.state.imported_last_refresh.remove(&list.id);
+                migrated = true;
+            } else if list.source_url.as_deref() == Some(LEGACY_STEVENBLACK_GAMBLING_URL) {
+                list.source_url = Some(GAMBLING_MEGALIST_PRIMARY_URL.to_string());
+                if list.name == "No gambling" {
+                    list.name = "No gambling (Global mega-list)".to_string();
+                }
+                self.state.imported_last_refresh.remove(&list.id);
+                migrated = true;
+            }
+        }
+        migrated
     }
 
     /// Caps all reflection delays to at most `cap_secs` **seconds** (used only by debug/dev builds).
@@ -88,7 +191,8 @@ impl Store {
         self.state
     }
 
-    /// Loads state from a JSON file, returning a fresh default store if the file does not exist.
+    /// Loads state from a JSON file plus `<parent>/imported/<list_id>.txt` sidecars,
+    /// returning a fresh default store if the file does not exist.
     pub fn load_from_file(path: impl AsRef<Path>) -> io::Result<Self> {
         let path = path.as_ref();
         if !path.exists() {
@@ -97,10 +201,41 @@ impl Store {
         let raw = fs::read_to_string(path)?;
         let state: StoreState = serde_json::from_str(&raw)
             .map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e))?;
-        Ok(Self::from_state(state))
+        let mut store = Self::from_state(state);
+        let sidecar_dir = sidecar_dir_for(path);
+        let imported_ids: Vec<String> = store
+            .state
+            .rule_lists
+            .iter()
+            .filter(|l| l.is_imported())
+            .map(|l| l.id.clone())
+            .collect();
+        for id in imported_ids {
+            if store.imported_domains.contains_key(&id) || !is_safe_sidecar_id(&id) {
+                continue;
+            }
+            let sidecar_path = sidecar_dir.join(format!("{id}.txt"));
+            if let Ok(contents) = fs::read_to_string(&sidecar_path) {
+                let mut set = HashSet::new();
+                for line in contents.lines() {
+                    let d = line.trim();
+                    if !d.is_empty() {
+                        set.insert(d.to_string());
+                    }
+                }
+                if !set.is_empty() {
+                    store.imported_domains.insert(id, set);
+                    store.import_cache = None;
+                    store.import_generation = store.import_generation.wrapping_add(1);
+                }
+            }
+        }
+        Ok(store)
     }
 
-    /// Persists state atomically (write temp file in same directory + rename).
+    /// Persists `state.json` atomically (< 15 KB) and writes any modified imported domain lists
+    /// to `<parent>/imported/<list_id>.txt` sidecars so regular mutations stay sub-millisecond
+    /// even when 600,000+ domains are active.
     pub fn save_to_file(&self, path: impl AsRef<Path>) -> io::Result<()> {
         let path = path.as_ref();
         if let Some(parent) = path.parent() {
@@ -108,6 +243,48 @@ impl Store {
                 fs::create_dir_all(parent)?;
             }
         }
+        let sidecar_dir = sidecar_dir_for(path);
+        let (mut dirty, removed) = self.sidecars.take();
+        for (id, domains) in &self.imported_domains {
+            if !domains.is_empty()
+                && is_safe_sidecar_id(id)
+                && !sidecar_dir.join(format!("{id}.txt")).exists()
+            {
+                dirty.insert(id.clone());
+            }
+        }
+        if !dirty.is_empty() {
+            fs::create_dir_all(&sidecar_dir)?;
+            for id in &dirty {
+                if !is_safe_sidecar_id(id) {
+                    continue;
+                }
+                let target = sidecar_dir.join(format!("{id}.txt"));
+                if let Some(domains) = self.imported_domains.get(id) {
+                    if domains.is_empty() {
+                        let _ = fs::remove_file(&target);
+                    } else {
+                        let tmp = sidecar_dir.join(format!("{id}.txt.tmp"));
+                        let mut file = io::BufWriter::new(fs::File::create(&tmp)?);
+                        for d in domains {
+                            file.write_all(d.as_bytes())?;
+                            file.write_all(b"\n")?;
+                        }
+                        file.flush()?;
+                        drop(file);
+                        fs::rename(&tmp, &target)?;
+                    }
+                } else {
+                    let _ = fs::remove_file(&target);
+                }
+            }
+        }
+        for id in &removed {
+            if is_safe_sidecar_id(id) {
+                let _ = fs::remove_file(sidecar_dir.join(format!("{id}.txt")));
+            }
+        }
+
         let tmp = path.with_extension("json.tmp");
         let data = serde_json::to_string_pretty(&self.state).map_err(io::Error::other)?;
         fs::write(&tmp, data)?;
@@ -873,11 +1050,7 @@ impl Store {
         // while a non-zero reflection delay governs it.
         let list_key = ScheduleKeys::list(id);
         let has_members = !self.members_of(id).is_empty()
-            || self
-                .state
-                .imported_domains
-                .get(id)
-                .is_some_and(|d| !d.is_empty());
+            || self.imported_domains.get(id).is_some_and(|d| !d.is_empty());
         let has_stricter_rules = self.effective_delay_min(id) > self.state.delay_minutes
             || self.state.windows.contains_key(&list_key)
             || self.state.quotas.contains_key(&list_key);
@@ -1084,31 +1257,41 @@ impl Store {
     // -------------------------------------------------------------------------
 
     pub fn import_domains(&self, list_id: &str) -> BTreeSet<String> {
-        self.state
-            .imported_domains
+        self.imported_domains
             .get(list_id)
-            .cloned()
+            .map(|s| s.iter().cloned().collect())
             .unwrap_or_default()
     }
 
+    pub fn import_domains_equal(&self, list_id: &str, other: &HashSet<String>) -> bool {
+        self.imported_domains
+            .get(list_id)
+            .is_some_and(|cur| cur == other)
+    }
+
     pub fn import_count(&self, list_id: &str) -> usize {
-        self.state
-            .imported_domains
+        self.imported_domains
             .get(list_id)
             .map(|s| s.len())
             .unwrap_or(0)
     }
 
     pub fn set_import_domains(&mut self, list_id: &str, domains: impl IntoIterator<Item = String>) {
-        let set: BTreeSet<String> = domains.into_iter().collect();
-        self.state.imported_domains.insert(list_id.to_string(), set);
+        let set: HashSet<String> = domains.into_iter().collect();
+        self.imported_domains.insert(list_id.to_string(), set);
+        self.sidecars.mark_dirty(list_id);
         self.import_cache = None;
+        self.import_generation = self.import_generation.wrapping_add(1);
+        self.firewall_cache = None;
     }
 
     pub fn clear_import_domains(&mut self, list_id: &str) {
-        self.state.imported_domains.remove(list_id);
+        self.imported_domains.remove(list_id);
         self.state.imported_last_refresh.remove(list_id);
+        self.sidecars.mark_removed(list_id);
         self.import_cache = None;
+        self.import_generation = self.import_generation.wrapping_add(1);
+        self.firewall_cache = None;
     }
 
     pub fn last_import_refresh(&self, list_id: &str) -> i64 {
@@ -1127,10 +1310,17 @@ impl Store {
 
     pub fn all_imported_domains(&mut self) -> &HashSet<String> {
         if self.import_cache.is_none() {
-            let mut all = HashSet::new();
+            let total_cap: usize = self
+                .state
+                .rule_lists
+                .iter()
+                .filter(|l| l.is_imported())
+                .filter_map(|l| self.imported_domains.get(&l.id).map(HashSet::len))
+                .sum();
+            let mut all = HashSet::with_capacity(total_cap);
             for list in &self.state.rule_lists {
                 if list.is_imported() {
-                    if let Some(domains) = self.state.imported_domains.get(&list.id) {
+                    if let Some(domains) = self.imported_domains.get(&list.id) {
                         for d in domains {
                             all.insert(d.clone());
                         }
@@ -1174,8 +1364,8 @@ impl Store {
             if allowed_by_window {
                 continue;
             }
-            if let Some(domains) = self.state.imported_domains.get(&id) {
-                if suffix_match_btree(&lower, domains) {
+            if let Some(domains) = self.imported_domains.get(&id) {
+                if suffix_match(&lower, domains) {
                     return true;
                 }
             }
@@ -1707,6 +1897,9 @@ impl Store {
                                 existing.linux_apps.push(app);
                             }
                         }
+                        if existing.category.is_empty() || existing.category == "Custom" {
+                            existing.category = builtin.category;
+                        }
                     } else {
                         self.state.services.push(builtin);
                     }
@@ -1827,9 +2020,26 @@ impl Store {
 
         let blocked_web = self.effective_blocked_web_for_day(now_min, today);
         let enabled_elements = self.effective_enabled_elements_for_day(now_min, today);
-        let mut firewall_domains = self.controlled_domains();
-        let imported: Vec<String> = self.all_imported_domains().iter().cloned().collect();
-        firewall_domains.extend(imported);
+        let controlled_domains = self.controlled_domains();
+        let cur_gen = self.import_generation;
+        let firewall_domains = match &self.firewall_cache {
+            Some((prev_ctrl, prev_gen, arc_set))
+                if *prev_gen == cur_gen && prev_ctrl == &controlled_domains =>
+            {
+                Arc::clone(arc_set)
+            }
+            _ => {
+                let imported_ref = self.all_imported_domains();
+                let mut combined =
+                    HashSet::with_capacity(controlled_domains.len() + imported_ref.len());
+                combined.extend(imported_ref.iter().cloned());
+                combined.extend(controlled_domains.iter().cloned());
+                let arc_set = Arc::new(combined);
+                self.firewall_cache =
+                    Some((controlled_domains.clone(), cur_gen, Arc::clone(&arc_set)));
+                arc_set
+            }
+        };
 
         let next_window = self.next_window_boundary_ms();
         let next_quota_wake = self.app_quota_wake_ms(now_ms, today);
@@ -1842,6 +2052,7 @@ impl Store {
             blocked_apps,
             managed_apps,
             blocked_web,
+            controlled_domains,
             firewall_domains,
             enabled_elements,
             remote_cosmetics_enabled: self.state.remote_cosmetics_enabled,

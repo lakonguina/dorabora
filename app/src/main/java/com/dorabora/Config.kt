@@ -17,8 +17,8 @@ object Config {
      * (`0.0.0.0 domain`) or a plain domain-per-line list both parse. Any other URL works too.
      */
     val blocklistPresets: List<Pair<String, String>> = listOf(
-        "No porn" to "https://raw.githubusercontent.com/StevenBlack/hosts/master/alternates/porn-only/hosts",
-        "No gambling" to "https://raw.githubusercontent.com/StevenBlack/hosts/master/alternates/gambling-only/hosts",
+        "No porn (Global mega-list)" to "https://nsfw.oisd.nl/domainswild2",
+        "No gambling (Global mega-list)" to "https://raw.githubusercontent.com/hagezi/dns-blocklists/main/wildcard/gambling-onlydomains.txt",
         "No social" to "https://raw.githubusercontent.com/StevenBlack/hosts/master/alternates/social-only/hosts",
     )
 
@@ -34,7 +34,12 @@ object Config {
      * One hideable element, backed by a bundled CSS/JS rule [extId] embedded in `dorabora_core`
      * and injected at `document_start` on [site]. [name] labels the UI toggle.
      */
-    data class ElementRule(val site: String, val name: String, val extId: String) {
+    data class ElementRule(
+        val site: String,
+        val name: String,
+        val extId: String,
+        val category: String = "Social & Feeds",
+    ) {
         /** Stable id used as the enabled-set key and the toggle key. */
         val id: String get() = "$site|$name"
     }
@@ -48,26 +53,28 @@ object Config {
      */
     val elementCatalog: List<ElementRule> = listOf(
         // X / Twitter
-        ElementRule("x.com", "Feed", "feedx"),
-        ElementRule("x.com", "Right sidebar", "sidebarx"),
-        ElementRule("x.com", "Explore page", "xexplore"),
+        ElementRule("x.com", "Feed", "feedx", "Social & Feeds"),
+        ElementRule("x.com", "Right sidebar", "sidebarx", "Social & Feeds"),
+        ElementRule("x.com", "Explore page", "xexplore", "Social & Feeds"),
+        ElementRule("x.com", "Sensitive content & search", "xsensitive", "Adult & NSFW"),
         // YouTube
-        ElementRule("youtube.com", "Home feed", "ytfeed"),
-        ElementRule("youtube.com", "Thumbnails", "ytthumbs"),
-        ElementRule("youtube.com", "Shorts", "ytshorts"),
-        ElementRule("youtube.com", "Comments", "ytcomments"),
-        ElementRule("youtube.com", "Up-next sidebar", "ytrelated"),
+        ElementRule("youtube.com", "Home feed", "ytfeed", "Video & Streaming"),
+        ElementRule("youtube.com", "Thumbnails", "ytthumbs", "Video & Streaming"),
+        ElementRule("youtube.com", "Shorts", "ytshorts", "Video & Streaming"),
+        ElementRule("youtube.com", "Comments", "ytcomments", "Video & Streaming"),
+        ElementRule("youtube.com", "Up-next sidebar", "ytrelated", "Video & Streaming"),
         // Reddit
-        ElementRule("reddit.com", "Home feed", "rdfeed"),
+        ElementRule("reddit.com", "Home feed", "rdfeed", "Social & Feeds"),
+        ElementRule("reddit.com", "Mature (18+) & NSFW settings", "rdnsfw", "Adult & NSFW"),
         // Instagram
-        ElementRule("instagram.com", "Home feed", "igfeed"),
-        ElementRule("instagram.com", "Explore page", "igexplore"),
-        ElementRule("instagram.com", "Reels page", "igreels"),
+        ElementRule("instagram.com", "Home feed", "igfeed", "Social & Feeds"),
+        ElementRule("instagram.com", "Explore page", "igexplore", "Social & Feeds"),
+        ElementRule("instagram.com", "Reels page", "igreels", "Social & Feeds"),
         // TikTok
-        ElementRule("tiktok.com", "For You feed", "ttforyou"),
+        ElementRule("tiktok.com", "For You feed", "ttforyou", "Social & Feeds"),
         // Facebook
-        ElementRule("facebook.com", "Feed", "fbfeed"),
-        ElementRule("facebook.com", "Marketplace", "fbmarket"),
+        ElementRule("facebook.com", "Feed", "fbfeed", "Social & Feeds"),
+        ElementRule("facebook.com", "Marketplace", "fbmarket", "Shopping"),
     )
 
     /**

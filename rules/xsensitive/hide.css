@@ -1,0 +1,23 @@
+/* Language-independent hiding of X/Twitter sensitive media & search settings links and pages. */
+a[href="/settings/content_you_see"],
+a[href$="/settings/content_you_see"],
+a[href*="/settings/content_you_see?"],
+a[href="/settings/search"],
+a[href$="/settings/search"],
+a[href*="/settings/search?"],
+div[role="tablist"] > div:has(> a[href="/settings/content_you_see"]),
+div:has(> a[href="/settings/content_you_see"][role="tab"]) {
+  display: none !important;
+  visibility: hidden !important;
+  pointer-events: none !important;
+}
+
+:root[data-tst-xsensitive="1"] div[data-testid="settingsDetailColumn"],
+:root[data-tst-xsensitive="1"] div[data-testid="primaryColumn"] section,
+:root[data-tst-xsensitive="1"] main section,
+:root[data-tst-xsensitive="1"] #layers div[role="dialog"],
+:root[data-tst-xsensitive="1"] div[aria-modal="true"] {
+  display: none !important;
+  visibility: hidden !important;
+  pointer-events: none !important;
+}

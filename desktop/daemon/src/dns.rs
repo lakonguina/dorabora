@@ -172,7 +172,7 @@ fn discover_upstreams(configured_primary: SocketAddr, fallback: SocketAddr) -> V
 pub struct DnsFilterHandle {
     listen_addr: SocketAddr,
     ipv6_enabled: bool,
-    blocked: Arc<RwLock<HashSet<String>>>,
+    blocked: Arc<RwLock<Arc<HashSet<String>>>>,
     running: Arc<AtomicBool>,
     udp_healthy: Arc<AtomicBool>,
 }
@@ -192,16 +192,22 @@ impl DnsFilterHandle {
         self.running.load(Ordering::SeqCst) && self.udp_healthy.load(Ordering::SeqCst)
     }
 
-    pub fn update_domains(&self, domains: &BTreeSet<String>) {
+    /// Zero-copy swap of the active blocked domain set (`O(1)` even for 600,000+ domains).
+    pub fn update_domains_arc(&self, domains: Arc<HashSet<String>>) {
         if let Ok(mut guard) = self.blocked.write() {
-            guard.clear();
-            for d in domains {
-                let lower = d.trim().to_ascii_lowercase();
-                if !lower.is_empty() {
-                    guard.insert(lower);
-                }
+            *guard = domains;
+        }
+    }
+
+    pub fn update_domains(&self, domains: &BTreeSet<String>) {
+        let mut set = HashSet::with_capacity(domains.len());
+        for d in domains {
+            let lower = d.trim().to_ascii_lowercase();
+            if !lower.is_empty() {
+                set.insert(lower);
             }
         }
+        self.update_domains_arc(Arc::new(set));
     }
 
     pub fn is_blocked(&self, domain: &str) -> bool {
@@ -227,7 +233,7 @@ impl Drop for InflightGuard {
 
 #[derive(Clone)]
 struct DnsWorkerShared {
-    blocked: Arc<RwLock<HashSet<String>>>,
+    blocked: Arc<RwLock<Arc<HashSet<String>>>>,
     running: Arc<AtomicBool>,
     inflight: Arc<AtomicUsize>,
     primary_upstream: SocketAddr,
@@ -443,7 +449,7 @@ pub fn start_dns_filter(
     };
     let ipv6_enabled = v6_udp.is_some();
 
-    let blocked = Arc::new(RwLock::new(HashSet::new()));
+    let blocked = Arc::new(RwLock::new(Arc::new(HashSet::new())));
     let running = Arc::new(AtomicBool::new(true));
     let udp_healthy = Arc::new(AtomicBool::new(true));
     let inflight = Arc::new(AtomicUsize::new(0));
@@ -527,7 +533,7 @@ fn relay_upstream(query: &[u8], upstreams: &[SocketAddr]) -> Option<Vec<u8>> {
 
 fn handle_tcp_dns_client(
     mut stream: TcpStream,
-    blocked: &Arc<RwLock<HashSet<String>>>,
+    blocked: &Arc<RwLock<Arc<HashSet<String>>>>,
     upstreams: &[SocketAddr],
 ) -> io::Result<()> {
     let _ = stream.set_read_timeout(Some(UPSTREAM_TIMEOUT));

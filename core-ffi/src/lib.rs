@@ -14,10 +14,12 @@ use dorabora_core::telemetry::{
 };
 use dorabora_core::{
     blocklist_presets as core_presets, default_services as core_services,
-    element_catalog as core_elements, format_delay as core_format_delay,
+    element_catalog as core_elements, expand_blocklist_sources as core_expand_sources,
+    format_delay as core_format_delay, parse_and_merge_blocklists as core_parse_merge_blocklists,
     parse_blocklist as core_parse_blocklist, suffix_match as core_suffix_match, time, url_rules,
-    Bookmark, CoreRpcRequest, DownloadEntry, ElementRule, PendingKind, ReconcilePlan, RuleList,
-    ServiceDef, Snapshot, Store, StoreState, Window, DELAY_CHOICES_MINUTES,
+    Bookmark, CoreRpcRequest, CoreRpcResponse, DownloadEntry, ElementRule, PendingKind,
+    ReconcilePlan, RuleList, ServiceDef, Snapshot, Store, StoreState, Window,
+    DELAY_CHOICES_MINUTES,
 };
 
 uniffi::setup_scaffolding!();
@@ -79,6 +81,7 @@ pub struct FfiServiceDef {
     pub packages: Vec<String>,
     pub linux_apps: Vec<String>,
     pub domain: Option<String>,
+    pub category: String,
 }
 
 impl From<ServiceDef> for FfiServiceDef {
@@ -89,6 +92,7 @@ impl From<ServiceDef> for FfiServiceDef {
             packages: s.packages,
             linux_apps: s.linux_apps,
             domain: s.domain,
+            category: s.category,
         }
     }
 }
@@ -101,6 +105,7 @@ impl From<FfiServiceDef> for ServiceDef {
             packages: s.packages,
             linux_apps: s.linux_apps,
             domain: s.domain,
+            category: s.category,
         }
     }
 }
@@ -111,6 +116,7 @@ pub struct FfiElementRule {
     pub site: String,
     pub name: String,
     pub ext_id: String,
+    pub category: String,
 }
 
 impl From<ElementRule> for FfiElementRule {
@@ -121,6 +127,7 @@ impl From<ElementRule> for FfiElementRule {
             site: e.site,
             name: e.name,
             ext_id: e.ext_id,
+            category: e.category,
         }
     }
 }
@@ -129,6 +136,7 @@ impl From<ElementRule> for FfiElementRule {
 pub struct FfiBlocklistPreset {
     pub label: String,
     pub url: String,
+    pub category: String,
 }
 
 #[derive(Debug, Clone, uniffi::Record)]
@@ -198,7 +206,7 @@ impl From<ReconcilePlan> for FfiReconcilePlan {
             blocked_apps: p.blocked_apps.into_iter().collect(),
             managed_apps: p.managed_apps.into_iter().collect(),
             blocked_web: p.blocked_web.into_iter().collect(),
-            firewall_domains: p.firewall_domains.into_iter().collect(),
+            firewall_domains: p.firewall_domains.iter().cloned().collect(),
             enabled_elements: p.enabled_elements.into_iter().collect(),
             remote_cosmetics_enabled: p.remote_cosmetics_enabled,
             next_wake_ms: p.next_wake_ms,
@@ -359,12 +367,18 @@ pub fn element_catalog() -> Vec<FfiElementRule> {
 }
 
 #[uniffi::export]
+pub fn expand_blocklist_sources(source_url: String) -> Vec<String> {
+    core_expand_sources(&source_url)
+}
+
+#[uniffi::export]
 pub fn blocklist_presets() -> Vec<FfiBlocklistPreset> {
     core_presets()
         .into_iter()
         .map(|p| FfiBlocklistPreset {
             label: p.label,
             url: p.url,
+            category: p.category,
         })
         .collect()
 }
@@ -795,6 +809,62 @@ impl CoreStore {
 
     pub fn mark_import_refreshed(&self, list_id: String) -> Result<(), CoreError> {
         self.mutate(|s| s.mark_import_refreshed(&list_id, time::now_ms()))
+    }
+
+    /// Parses and merges one or more downloaded blocklist text chunks directly inside Rust
+    /// (avoiding 600k+ String JNI copies), creates the imported list, assigns it to
+    /// `target_list_id`, marks it refreshed, and returns `CoreRpcResponse::CreatedList` JSON.
+    pub fn import_blocklist_texts(
+        &self,
+        name: String,
+        source_url: String,
+        raw_texts: Vec<String>,
+        target_list_id: Option<String>,
+    ) -> Result<String, CoreError> {
+        let domains = core_parse_merge_blocklists(raw_texts.iter().map(String::as_str));
+        self.mutate(|s| {
+            let list_id = s.create_list(&name, Some(source_url));
+            s.set_import_domains(&list_id, domains);
+            s.mark_import_refreshed(&list_id, time::now_ms());
+            if let Some(parent_id) = target_list_id {
+                let trimmed = parent_id.trim();
+                if !trimmed.is_empty() && trimmed != "default" {
+                    s.assign_new_import_to_list(&list_id, trimmed);
+                }
+            }
+            let resp = CoreRpcResponse::CreatedList {
+                list_id,
+                snapshot: Box::new(s.snapshot()),
+            };
+            serde_json::to_string(&resp).unwrap_or_else(|e| {
+                format!("{{\"status\":\"error\",\"message\":\"serialization failure: {e}\"}}")
+            })
+        })
+    }
+
+    /// Refreshes an existing imported list from downloaded upstream chunks in pure Rust,
+    /// returning `true` only when the deduplicated domain set actually changed.
+    pub fn refresh_imported_list_texts(
+        &self,
+        list_id: String,
+        raw_texts: Vec<String>,
+    ) -> Result<bool, CoreError> {
+        let domains = core_parse_merge_blocklists(raw_texts.iter().map(String::as_str));
+        if domains.is_empty() {
+            return Ok(false);
+        }
+        self.mutate(|s| {
+            if !s.rule_lists().iter().any(|l| l.id == list_id) {
+                return false;
+            }
+            s.mark_import_refreshed(&list_id, time::now_ms());
+            if !s.import_domains_equal(&list_id, &domains) {
+                s.set_import_domains(&list_id, domains);
+                true
+            } else {
+                false
+            }
+        })
     }
 
     pub fn add_pending_raw(

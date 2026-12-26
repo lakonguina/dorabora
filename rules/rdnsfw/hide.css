@@ -1,0 +1,30 @@
+/* Language-independent hiding of Reddit 18+ / Mature / NSFW settings, Safe Search toggles, and /over18 prompts. */
+#over_18,
+label[for="over_18"],
+input[name="over_18"],
+#search_include_over_18,
+label[for="search_include_over_18"],
+input[name="search_include_over_18"],
+tr:has(input[name="over_18"]),
+tr:has(input[name="search_include_over_18"]),
+form[action*="/over18"] button[value="yes"],
+shreddit-adult-content-pref,
+shreddit-blur-nsfw-pref,
+shreddit-safe-search-toggle,
+shreddit-nsfw-blocking-modal [slot="primaryButton"],
+xpromo-nsfw-blocking-container,
+[data-testid="safe-search-toggle"],
+[data-testid*="nsfw" i],
+[data-testid*="mature-content" i],
+[data-testid*="over-18" i],
+[data-testid*="over_18" i],
+faceplate-switch-input[name*="over_18" i],
+faceplate-switch-input[name*="nsfw" i],
+faceplate-switch-input[name*="mature" i],
+faceplate-switch-input[name*="blur" i],
+[data-tst-rdnsfw-hidden="1"],
+:root[data-tst-rdnsfw-page="1"] main {
+  display: none !important;
+  visibility: hidden !important;
+  pointer-events: none !important;
+}

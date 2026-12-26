@@ -30,6 +30,7 @@ use dorabora_core::{
 };
 
 use crate::apps::{discover_installed_apps, InstalledApp};
+use crate::blocklists::fetch_and_parse_blocklist;
 use crate::context::{read_focus_bridge_file, LinuxContextCollector};
 use crate::enforcer::PlatformEnforcer;
 use crate::protocol::{DaemonControlRequest, DaemonControlResponse, Request, Response};
@@ -340,6 +341,42 @@ impl DaemonState {
         }
     }
 
+    pub fn apply_fetched_blocklist(
+        &mut self,
+        name: &str,
+        url: &str,
+        domains: std::collections::HashSet<String>,
+        target_list_id: Option<&str>,
+    ) -> Response {
+        let clean_name = if name.trim().is_empty() {
+            "Imported list"
+        } else {
+            name.trim()
+        };
+        let list_id = self
+            .store
+            .create_list(clean_name, Some(url.trim().to_string()));
+        self.store.set_import_domains(&list_id, domains);
+        self.store.mark_import_refreshed(&list_id, time::now_ms());
+        if let Some(parent_id) = target_list_id {
+            let trimmed = parent_id.trim();
+            if !trimmed.is_empty() && trimmed != "default" {
+                self.store.assign_new_import_to_list(&list_id, trimmed);
+            }
+        }
+        let plan = self.store.reconcile();
+        let _ = self.enforcer.apply(&plan);
+        if let Err(e) = self.store.save_to_file(&self.state_path) {
+            return Response::Core(CoreRpcResponse::Error {
+                message: format!("failed to persist blocklist: {e}"),
+            });
+        }
+        Response::Core(CoreRpcResponse::CreatedList {
+            list_id,
+            snapshot: Box::new(self.store.snapshot()),
+        })
+    }
+
     fn handle_daemon_control(&mut self, req: DaemonControlRequest) -> Response {
         let resp = match req {
             DaemonControlRequest::Ping => DaemonControlResponse::Pong,
@@ -372,6 +409,21 @@ impl DaemonState {
             DaemonControlRequest::CheckStandaloneUpdate => DaemonControlResponse::UpdateStatus {
                 outcome: check_and_apply_standalone_update(env!("CARGO_PKG_VERSION")),
             },
+            DaemonControlRequest::ImportBlocklistUrl {
+                name,
+                url,
+                target_list_id,
+            } => {
+                return match fetch_and_parse_blocklist(&url) {
+                    Ok(domains) => self.apply_fetched_blocklist(
+                        &name,
+                        &url,
+                        domains,
+                        target_list_id.as_deref(),
+                    ),
+                    Err(msg) => Response::Core(CoreRpcResponse::Error { message: msg }),
+                };
+            }
             DaemonControlRequest::Reconcile => {
                 let plan = self.store.reconcile();
                 let _ = self.enforcer.apply(&plan);
@@ -546,6 +598,25 @@ pub fn handle_connection(stream: UnixStream, state: Arc<Mutex<DaemonState>>) -> 
                 let outcome = check_and_apply_standalone_update(env!("CARGO_PKG_VERSION"));
                 Response::Daemon(DaemonControlResponse::UpdateStatus { outcome })
             }
+            // Download & parse multi-megabyte blocklists strictly OUTSIDE `state.lock()` so browser/UI IPC never stalls.
+            Ok(Request::Daemon(DaemonControlRequest::ImportBlocklistUrl {
+                name,
+                url,
+                target_list_id,
+            })) => match fetch_and_parse_blocklist(&url) {
+                Ok(domains) => match state.lock() {
+                    Ok(mut guard) => guard.apply_fetched_blocklist(
+                        &name,
+                        &url,
+                        domains,
+                        target_list_id.as_deref(),
+                    ),
+                    Err(_) => Response::Core(CoreRpcResponse::Error {
+                        message: "daemon state lock poisoned".into(),
+                    }),
+                },
+                Err(msg) => Response::Core(CoreRpcResponse::Error { message: msg }),
+            },
             Ok(req) => match state.lock() {
                 Ok(mut guard) => guard.handle(req),
                 Err(_) => Response::Core(CoreRpcResponse::Error {

@@ -17,6 +17,10 @@ fn bundled_rule_payloads(ext_id: &str) -> (Option<&'static str>, Option<&'static
             Some(include_str!("../../rules/xexplore/hide.css")),
             Some(include_str!("../../rules/xexplore/hide.js")),
         ),
+        "xsensitive" => (
+            Some(include_str!("../../rules/xsensitive/hide.css")),
+            Some(include_str!("../../rules/xsensitive/hide.js")),
+        ),
         "ytfeed" => (Some(include_str!("../../rules/ytfeed/hide.css")), None),
         "ytthumbs" => (Some(include_str!("../../rules/ytthumbs/hide.css")), None),
         "ytshorts" => (Some(include_str!("../../rules/ytshorts/hide.css")), None),
@@ -25,6 +29,10 @@ fn bundled_rule_payloads(ext_id: &str) -> (Option<&'static str>, Option<&'static
         "rdfeed" => (
             Some(include_str!("../../rules/rdfeed/hide.css")),
             Some(include_str!("../../rules/rdfeed/hide.js")),
+        ),
+        "rdnsfw" => (
+            Some(include_str!("../../rules/rdnsfw/hide.css")),
+            Some(include_str!("../../rules/rdnsfw/hide.js")),
         ),
         "igfeed" => (
             Some(include_str!("../../rules/igfeed/hide.css")),

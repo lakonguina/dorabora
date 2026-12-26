@@ -111,15 +111,15 @@ export class StoreController {
 
   hostInfo: HostInfo = {
     platform: 'desktop',
-    appVersion: '0.8.8',
-    coreVersion: '0.8.8',
+    appVersion: '0.8.9',
+    coreVersion: '0.8.9',
     isDev: false,
     enforcementActive: true,
     enforcementSummary: '',
   };
 
   meta: CoreMeta = {
-    core_version: '0.8.8',
+    core_version: '0.8.9',
     element_catalog: [],
     delay_choices: [0, 5, 10, 20, 30, 60, 120, 360, 720, 1440],
     blocklist_presets: [],
@@ -161,6 +161,7 @@ export class StoreController {
   blockingTab: 'rules' | 'activity' | 'account' = 'rules';
   listRulePickerOpen = false;
   listRulePickerTab: 'websites' | 'apps' | 'blocklists' = 'websites';
+  listRulePickerCategory = '';
   listRulePickerQuery = '';
   listDraftMembers = new Set<string>();
   pageSearchQuery = '';
@@ -1981,6 +1982,7 @@ export class StoreController {
   openListDetail(listId: string): void {
     this.openedListId = listId;
     this.listRulePickerOpen = false;
+    this.listRulePickerCategory = '';
     this.listRulePickerQuery = '';
     this.listDraftMembers.clear();
     this.emitChange();
@@ -1989,6 +1991,7 @@ export class StoreController {
   closeOpenedList(): void {
     this.openedListId = null;
     this.listRulePickerOpen = false;
+    this.listRulePickerCategory = '';
     this.listRulePickerQuery = '';
     this.listDraftMembers.clear();
     this.emitChange();
@@ -1996,6 +1999,7 @@ export class StoreController {
 
   openListRulePicker(_listId: string): void {
     this.listDraftMembers = new Set();
+    this.listRulePickerCategory = '';
     this.listRulePickerQuery = '';
     this.listRulePickerOpen = true;
     void this.refreshInstalledApps();
@@ -2004,6 +2008,7 @@ export class StoreController {
 
   cancelListRulePicker(): void {
     this.listRulePickerOpen = false;
+    this.listRulePickerCategory = '';
     this.listRulePickerQuery = '';
     this.listDraftMembers.clear();
     this.emitChange();
@@ -2024,6 +2029,12 @@ export class StoreController {
 
   setListRulePickerTab(tab: 'websites' | 'apps' | 'blocklists'): void {
     this.listRulePickerTab = tab;
+    this.emitChange();
+  }
+
+  setListRulePickerCategory(category: string): void {
+    this.listRulePickerCategory =
+      this.listRulePickerCategory === category ? '' : category;
     this.emitChange();
   }
 

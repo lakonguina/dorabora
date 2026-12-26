@@ -1,12 +1,13 @@
 package com.dorabora
 
 import android.content.Context
+import com.dorabora.core.expandBlocklistSources
 import com.dorabora.core.parseBlocklist as coreParseBlocklist
 import com.dorabora.core.suffixMatch as coreSuffixMatch
 
 /**
- * Imported domain blocklists (e.g. a "no porn" hosts list from GitHub). Storage, parsing,
- * caching and label-walk matching all run in the shared Rust core.
+ * Imported domain blocklists (including multi-source global NSFW & gambling mega-lists).
+ * Storage, multi-source deduplication, sidecar persistence, and O(labels) matching all run in Rust.
  */
 object ImportCache {
     /** No-op retained for callers/tests; the Rust core invalidates its own cache on write. */
@@ -26,13 +27,23 @@ fun Store.clearImportDomains(listId: String) = core.setImportDomains(listId, emp
 private const val REFRESH_INTERVAL_MS = 24 * 3_600_000L
 
 private fun Store.lastRefresh(listId: String): Long = core.lastImportRefresh(listId)
-private fun Store.markRefreshed(listId: String) = core.markImportRefreshed(listId)
 
 /**
  * Re-fetches every imported blocklist whose source hasn't been pulled in [REFRESH_INTERVAL_MS],
- * off the main thread.
+ * off the main thread, merging all expanded upstream sources inside Rust.
  */
 object ImportedLists {
+    /** Expands [sourceUrl] into its upstream HTTPS source URLs and downloads every reachable chunk. */
+    fun downloadChunks(sourceUrl: String): List<String> {
+        val sources = expandBlocklistSources(sourceUrl)
+        if (sources.isEmpty()) return emptyList()
+        val chunks = ArrayList<String>(sources.size)
+        for (u in sources) {
+            Downloads.getText(u)?.let { chunks.add(it) }
+        }
+        return chunks
+    }
+
     fun refreshInBackground(context: Context) {
         val app = context.applicationContext
         Thread { runCatching { refresh(app) } }.apply { isDaemon = true }.start()
@@ -53,12 +64,12 @@ object ImportedLists {
         for (list in store.ruleLists().filter { it.imported }) {
             val url = list.sourceUrl ?: continue
             if (now - store.lastRefresh(list.id) < REFRESH_INTERVAL_MS) continue
-            val text = Downloads.getText(url) ?: continue
-            val domains = parseBlocklist(text)
-            if (domains.isEmpty()) continue
-            store.markRefreshed(list.id)
-            if (domains != store.importDomains(list.id)) {
-                store.setImportDomains(list.id, domains)
+            val chunks = downloadChunks(url)
+            if (chunks.isEmpty()) continue
+            val listChanged = runCatching {
+                store.core.refreshImportedListTexts(list.id, chunks)
+            }.getOrDefault(false)
+            if (listChanged) {
                 changed = true
             }
         }

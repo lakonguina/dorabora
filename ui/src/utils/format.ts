@@ -4,9 +4,12 @@
  */
 
 import type {
+  BlocklistPreset,
+  ElementRule,
   HistoryEntry,
   HostPlatform,
   InstalledApp,
+  ServiceDef,
   Snapshot,
   WindowRule,
 } from '../model/types.ts';
@@ -182,46 +185,138 @@ export function isFacetActive(facet: string, snap: Snapshot): boolean {
   return false;
 }
 
-/** Human-readable label for a facet key (`app:..`, `web:..`, `elem:..`, `import:..`). */
+/** Canonical website & filter categories ordered for the Blocker category bar. */
+export const WEBSITE_CATEGORIES: readonly string[] = [
+  'Adult & NSFW',
+  'Social & Feeds',
+  'Video & Streaming',
+  'Video Games',
+  'Messaging',
+  'Dating',
+  'Gambling',
+  'Search & AI',
+  'Shopping',
+];
+
+const ADULT_DOMAIN_KEYWORDS: readonly RegExp[] = [
+  /(^|\.)onlyfans\.com$/i,
+  /(^|\.)fansly\.com$/i,
+  /(^|\.)(porn|xxx|nsfw|xvideos|xnxx|xhamster|redtube|youporn|chaturbate|stripchat|spankbang)/i,
+];
+
+/** Resolves the category for a domain from `services` (with subdomain & adult-keyword fallback). */
+export function inferWebsiteCategory(
+  domain: string | null,
+  services: readonly ServiceDef[],
+): string {
+  const clean = hostOf(domain ?? '');
+  if (!clean) {
+    return 'Custom';
+  }
+  const exact = services.find((s) => s.domain === clean);
+  if (exact?.category) {
+    return exact.category;
+  }
+  const parent = services.find(
+    (s) => s.domain !== null && matchesDomain(clean, s.domain),
+  );
+  if (parent?.category) {
+    return parent.category;
+  }
+  if (ADULT_DOMAIN_KEYWORDS.some((re) => re.test(clean))) {
+    return 'Adult & NSFW';
+  }
+  return 'Custom';
+}
+
+function inferBlocklistCategory(
+  name: string,
+  sourceUrl: string | null,
+  presets: readonly BlocklistPreset[] = [],
+): string {
+  if (sourceUrl) {
+    const preset = presets.find((p) => p.url === sourceUrl);
+    if (preset?.category) {
+      return preset.category;
+    }
+  }
+  const hay = `${name} ${sourceUrl ?? ''}`.toLowerCase();
+  if (/(porn|nsfw|adult|xxx)/.test(hay)) {
+    return 'Adult & NSFW';
+  }
+  if (/(gambl|casino|bet|poker)/.test(hay)) {
+    return 'Gambling';
+  }
+  if (/(social|nitter|reddit|twitter)/.test(hay)) {
+    return 'Social & Feeds';
+  }
+  return 'Custom';
+}
+
+/** Human-readable label and category for a facet key (`app:..`, `web:..`, `elem:..`, `import:..`). */
 export function formatFacetLabel(
   facet: string,
   snap: Snapshot,
   installedApps: readonly InstalledApp[],
+  elementCatalog: readonly ElementRule[] = [],
+  blocklistPresets: readonly BlocklistPreset[] = [],
 ): {
   readonly kind: 'App' | 'Website' | 'Filter' | 'Blocklist';
   readonly label: string;
+  readonly category: string;
 } {
   if (facet.startsWith('import:')) {
     const importId = facet.slice(7);
     const found = snap.rule_lists.find((l) => l.id === importId);
+    const label = found ? found.name : 'Imported blocklist';
     return {
       kind: 'Blocklist',
-      label: found ? found.name : 'Imported blocklist',
+      label,
+      category: inferBlocklistCategory(
+        label,
+        found?.source_url ?? null,
+        blocklistPresets,
+      ),
     };
   }
   if (facet.startsWith('app:')) {
     const appId = facet.slice(4);
     const installed = installedApps.find((a) => a.app_id === appId);
-    if (installed) {
-      return {kind: 'App', label: installed.label};
-    }
     const svc = snap.services.find(
       (s) => s.packages.includes(appId) || s.linux_apps.includes(appId),
     );
-    return {kind: 'App', label: svc ? svc.label : appId};
+    return {
+      kind: 'App',
+      label: installed ? installed.label : svc ? svc.label : appId,
+      category: svc?.category ?? 'Apps',
+    };
   }
   if (facet.startsWith('web:')) {
-    return {kind: 'Website', label: facet.slice(4)};
+    const pattern = facet.slice(4);
+    return {
+      kind: 'Website',
+      label: pattern,
+      category: inferWebsiteCategory(pattern, snap.services),
+    };
   }
   if (facet.startsWith('elem:')) {
     const raw = facet.slice(5);
     const [site, name] = raw.split('|');
+    const rule = elementCatalog.find(
+      (e) => e.site === site && e.name === name,
+    );
     return {
       kind: 'Filter',
       label: name ? `${site} · Hide ${name}` : raw,
+      category:
+        rule?.category ?? inferWebsiteCategory(site ?? null, snap.services),
     };
   }
-  return {kind: 'Website', label: facet};
+  return {
+    kind: 'Website',
+    label: facet,
+    category: inferWebsiteCategory(facet, snap.services),
+  };
 }
 
 const LINUX_SYSTEM_APP_IDS: ReadonlySet<string> = new Set([
@@ -362,6 +457,7 @@ export interface UnifiedServiceItem {
   readonly id: string;
   readonly label: string;
   readonly domain: string | null;
+  readonly category: string;
   readonly appIds: readonly string[];
   readonly customPathRules: readonly string[];
   readonly isSystemTool: boolean;
@@ -373,6 +469,7 @@ export function buildUnifiedServices(
   installedApps: readonly InstalledApp[],
   platform: HostPlatform,
   searchQuery = '',
+  elementCatalog: readonly ElementRule[] = [],
 ): UnifiedServiceItem[] {
   const coveredApps = new Set<string>();
   const coveredDomains = new Set<string>();
@@ -402,6 +499,10 @@ export function buildUnifiedServices(
       id: svc.id,
       label: svc.label,
       domain: svc.domain,
+      category:
+        svc.category && svc.category.trim().length > 0
+          ? svc.category
+          : inferWebsiteCategory(svc.domain, snap.services),
       appIds: mergedApps,
       customPathRules: svc.domain ? pathRulesFor(svc.domain) : [],
       isSystemTool: false,
@@ -415,6 +516,7 @@ export function buildUnifiedServices(
         id: `app:${app.app_id}`,
         label: app.label,
         domain: null,
+        category: 'Apps',
         appIds: [app.app_id],
         customPathRules: [],
         isSystemTool: isSystemUtilityApp(app.app_id, app.label, platform),
@@ -429,6 +531,7 @@ export function buildUnifiedServices(
         id: `app:${blockedId}`,
         label: blockedId,
         domain: null,
+        category: 'Apps',
         appIds: [blockedId],
         customPathRules: [],
         isSystemTool: isSystemUtilityApp(blockedId, blockedId, platform),
@@ -448,6 +551,7 @@ export function buildUnifiedServices(
       id: `web:${domain}`,
       label: domain,
       domain,
+      category: inferWebsiteCategory(domain, snap.services),
       appIds: [],
       customPathRules: pathRulesFor(domain),
       isSystemTool: false,
@@ -463,12 +567,25 @@ export function buildUnifiedServices(
     return items;
   }
 
-  const filtered = items.filter(
-    (item) =>
+  const filtered = items.filter((item) => {
+    if (
       item.label.toLowerCase().includes(q) ||
+      item.category.toLowerCase().includes(q) ||
       (item.domain !== null && item.domain.toLowerCase().includes(q)) ||
-      item.appIds.some((a) => a.toLowerCase().includes(q)),
-  );
+      item.appIds.some((a) => a.toLowerCase().includes(q))
+    ) {
+      return true;
+    }
+    if (item.domain !== null) {
+      return elementCatalog.some(
+        (e) =>
+          e.site === item.domain &&
+          (e.name.toLowerCase().includes(q) ||
+            (e.category ?? '').toLowerCase().includes(q)),
+      );
+    }
+    return false;
+  });
 
   const candidateDomain = hostOf(q);
   if (
@@ -481,6 +598,7 @@ export function buildUnifiedServices(
       id: `web:${candidateDomain}`,
       label: candidateDomain,
       domain: candidateDomain,
+      category: inferWebsiteCategory(candidateDomain, snap.services),
       appIds: [],
       customPathRules: pathRulesFor(candidateDomain),
       isSystemTool: false,

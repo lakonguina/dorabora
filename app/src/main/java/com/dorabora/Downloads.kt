@@ -7,27 +7,34 @@ import java.io.InputStream
 import java.net.HttpURLConnection
 import java.net.InetAddress
 import java.net.URL
+import java.util.zip.GZIPInputStream
 
 /** Raw network access for the [Updater] and blocklist imports: HTTPS-only, size-capped. */
 object Downloads {
 
     private const val CONNECT_TIMEOUT_MS = 10_000
-    private const val READ_TIMEOUT_MS = 15_000
+    private const val READ_TIMEOUT_MS = 25_000
     private const val APK_READ_TIMEOUT_MS = 60_000
     private const val MAX_REDIRECTS = 5
-    private const val MAX_TEXT_BYTES = 15 * 1024 * 1024 // 15 MiB
+    private const val MAX_TEXT_BYTES = 32 * 1024 * 1024 // 32 MiB uncompressed
     private const val MAX_APK_BYTES = 256L * 1024 * 1024 // 256 MiB
     private const val USER_AGENT = "Dorabora-Updater"
 
-    /** Body of a GET request as text with automatic retries on transient errors. */
+    /** Body of a GET request as text (with transparent gzip decompression and retries). */
     fun getText(url: String): String? {
         repeat(3) { attempt ->
             if (attempt > 0) runCatching { Thread.sleep(600L * attempt) }
             val result = runCatching {
-                val conn = openFollowingRedirects(url, READ_TIMEOUT_MS)
+                val conn = openFollowingRedirects(url, READ_TIMEOUT_MS, acceptGzip = true)
                 try {
                     if (conn.responseCode !in 200..299) return@runCatching null
-                    readBoundedBytes(conn.inputStream, MAX_TEXT_BYTES).toString(Charsets.UTF_8)
+                    val rawStream = conn.inputStream
+                    val decodedStream = if (conn.contentEncoding?.contains("gzip", ignoreCase = true) == true) {
+                        GZIPInputStream(rawStream)
+                    } else {
+                        rawStream
+                    }
+                    readBoundedBytes(decodedStream, MAX_TEXT_BYTES).toString(Charsets.UTF_8)
                 } finally {
                     conn.disconnect()
                 }
@@ -108,13 +115,20 @@ object Downloads {
         return parsed
     }
 
-    private fun openFollowingRedirects(initialUrl: String, readTimeoutMs: Int): HttpURLConnection {
+    private fun openFollowingRedirects(
+        initialUrl: String,
+        readTimeoutMs: Int,
+        acceptGzip: Boolean = false,
+    ): HttpURLConnection {
         var current = validateHttpsUrl(initialUrl)
         repeat(MAX_REDIRECTS + 1) { hop ->
             val conn = (current.openConnection() as HttpURLConnection).apply {
                 connectTimeout = CONNECT_TIMEOUT_MS
                 readTimeout = readTimeoutMs
                 setRequestProperty("User-Agent", USER_AGENT)
+                if (acceptGzip) {
+                    setRequestProperty("Accept-Encoding", "gzip")
+                }
                 if (current.host.equals("api.github.com", ignoreCase = true)) {
                     setRequestProperty("Accept", "application/vnd.github+json")
                 }

@@ -20,6 +20,12 @@ pub enum DaemonControlRequest {
     GetDesktopMeta,
     CheckUpdate,
     CheckStandaloneUpdate,
+    ImportBlocklistUrl {
+        name: String,
+        url: String,
+        #[serde(default)]
+        target_list_id: Option<String>,
+    },
     Reconcile,
     DevFastForwardPending,
     DevResetState,

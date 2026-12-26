@@ -405,6 +405,7 @@ impl Store {
                 let domains = parse_blocklist(&raw_text);
                 let list_id = self.create_list(&name, Some(source_url));
                 self.set_import_domains(&list_id, domains);
+                self.mark_import_refreshed(&list_id, time::now_ms());
                 if let Some(parent_id) = target_list_id {
                     let trimmed = parent_id.trim();
                     if !trimmed.is_empty() && trimmed != "default" {

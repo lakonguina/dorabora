@@ -85,22 +85,34 @@ internal class AndroidUiBridge(
     }
 
     @JavascriptInterface
-    fun importBlocklistUrlJson(name: String, url: String): String {
-        val trimmedUrl = url.trim()
-        val rawText = Downloads.getText(trimmedUrl)
-            ?: return JSONObject()
-                .put("status", "error")
-                .put("message", "Could not download blocklist URL")
+    fun importBlocklistUrlJson(name: String, url: String, targetListId: String): String {
+        return runCatching {
+            val trimmedUrl = url.trim()
+            val chunks = ImportedLists.downloadChunks(trimmedUrl)
+            if (chunks.isEmpty()) {
+                return@runCatching JSONObject()
+                    .put("status", "error")
+                    .put("message", "Could not download blocklist URL")
+                    .toString()
+            }
+            val cleanName = name.trim().ifEmpty { "Imported list" }
+            val parentList = targetListId.trim().ifEmpty { null }
+            val responseJson = store.core.importBlocklistTexts(cleanName, trimmedUrl, chunks, parentList)
+            val syntheticRpc = JSONObject()
+                .put("op", "create_list")
+                .put("name", cleanName)
+                .put("source_url", trimmedUrl)
                 .toString()
-
-        val rpcReq = JSONObject()
-            .put("op", "import_blocklist_text")
-            .put("name", name.trim().ifEmpty { "Imported list" })
-            .put("source_url", trimmedUrl)
-            .put("raw_text", rawText)
-            .toString()
-
-        return dispatchRpc(rpcReq)
+            FirebaseCloud.recordRuleChangeFromRpc(appContext, syntheticRpc)
+            mainHandler.post { ElementHider.sync(store) }
+            PolicyManager.reconcileAsync(appContext)
+            responseJson
+        }.getOrElse { err ->
+            JSONObject()
+                .put("status", "error")
+                .put("message", err.message ?: "Blocklist import failed")
+                .toString()
+        }
     }
 
     @JavascriptInterface

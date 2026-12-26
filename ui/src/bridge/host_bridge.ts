@@ -178,7 +178,11 @@ interface AndroidJsInterface {
   getHostInfoJson(): string;
   getInstalledAppsJson(): string;
   fetchSuggestionsJson(query: string): string;
-  importBlocklistUrlJson(name: string, url: string): string;
+  importBlocklistUrlJson(
+    name: string,
+    url: string,
+    targetListId: string,
+  ): string;
   checkForUpdatesAsync(): void;
   shareUrl(url: string): void;
   copyText(text: string): void;
@@ -595,9 +599,13 @@ class AndroidHostBridge extends BaseHostBridge {
   override async importBlocklistUrl(
     name: string,
     url: string,
-    _targetListId?: string,
+    targetListId?: string,
   ): Promise<Snapshot> {
-    const raw = this.android.importBlocklistUrlJson(name, url);
+    const raw = this.android.importBlocklistUrlJson(
+      name,
+      url,
+      targetListId ?? '',
+    );
     const parsed = JSON.parse(raw) as Record<string, unknown>;
     if (parsed['status'] === 'error') {
       throw new Error(String(parsed['message'] ?? 'Failed to import blocklist'));
@@ -1040,8 +1048,8 @@ class ChromeExtensionHostBridge extends BaseHostBridge {
       .catch(() => null);
     return {
       platform: 'desktop',
-      appVersion: resp?.appVersion ?? '0.8.8',
-      coreVersion: resp?.coreVersion ?? '0.8.8',
+      appVersion: resp?.appVersion ?? '0.8.9',
+      coreVersion: resp?.coreVersion ?? '0.8.9',
       isDev: Boolean(resp?.isDev),
       enforcementActive: resp?.enforcementActive ?? true,
       enforcementSummary:
@@ -1053,7 +1061,7 @@ class ChromeExtensionHostBridge extends BaseHostBridge {
   override async getMeta(): Promise<CoreMeta> {
     const resp = await this.dispatchCoreRpc({op: 'get_desktop_meta'});
     return {
-      core_version: String(resp['core_version'] ?? '0.8.8'),
+      core_version: String(resp['core_version'] ?? '0.8.9'),
       element_catalog: Array.isArray(resp['element_catalog'])
         ? (resp['element_catalog'] as CoreMeta['element_catalog'])
         : [],

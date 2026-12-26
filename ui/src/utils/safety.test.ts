@@ -6,8 +6,14 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 
-import type {Snapshot} from '../model/types.ts';
-import {effectiveDelayForFacet, isSystemUtilityApp} from './format.ts';
+import type {ElementRule, ServiceDef, Snapshot} from '../model/types.ts';
+import {
+  buildUnifiedServices,
+  effectiveDelayForFacet,
+  formatFacetLabel,
+  inferWebsiteCategory,
+  isSystemUtilityApp,
+} from './format.ts';
 
 test('isSystemUtilityApp hides OS configuration utilities while keeping user apps visible', () => {
   // Dangerous Linux utilities -> hidden by default
@@ -79,4 +85,99 @@ test('effectiveDelayForFacet resolves list override or inherits global delay', (
   assert.equal(effectiveDelayForFacet('app:discord', mockSnap), 60);
   assert.equal(effectiveDelayForFacet('web:reddit.com', mockSnap), 1440);
   assert.equal(effectiveDelayForFacet('app:unassigned', mockSnap), 1440);
+});
+
+test('website and filter categories resolve cleanly and match search queries', () => {
+  const services: readonly ServiceDef[] = [
+    {
+      id: 'x.com',
+      label: 'Twitter / X',
+      packages: ['com.twitter.android'],
+      linux_apps: ['twitter'],
+      domain: 'x.com',
+      category: 'Social & Feeds',
+    },
+    {
+      id: 'reddit.com',
+      label: 'Reddit',
+      packages: ['com.reddit.frontpage'],
+      linux_apps: ['reddit'],
+      domain: 'reddit.com',
+      category: 'Social & Feeds',
+    },
+    {
+      id: 'onlyfans.com',
+      label: 'OnlyFans',
+      packages: [],
+      linux_apps: [],
+      domain: 'onlyfans.com',
+      category: 'Adult & NSFW',
+    },
+  ];
+  const elements: readonly ElementRule[] = [
+    {
+      site: 'x.com',
+      name: 'Feed',
+      ext_id: 'feedx',
+      category: 'Social & Feeds',
+    },
+    {
+      site: 'x.com',
+      name: 'Sensitive content & search',
+      ext_id: 'xsensitive',
+      category: 'Adult & NSFW',
+    },
+    {
+      site: 'reddit.com',
+      name: 'Mature (18+) & NSFW settings',
+      ext_id: 'rdnsfw',
+      category: 'Adult & NSFW',
+    },
+  ];
+  const snap = {
+    services,
+    blocked_apps: [],
+    blocked_web: [],
+    user_rules: [],
+    rule_lists: [
+      {
+        id: 'imp1',
+        name: 'No porn (Global mega-list)',
+        is_default: false,
+        source_url: 'https://nsfw.oisd.nl/domainswild2',
+      },
+    ],
+  } as unknown as Snapshot;
+
+  assert.equal(
+    inferWebsiteCategory('https://old.reddit.com/prefs', services),
+    'Social & Feeds',
+  );
+  assert.equal(inferWebsiteCategory('onlyfans.com', services), 'Adult & NSFW');
+
+  const xFilterInfo = formatFacetLabel(
+    'elem:x.com|Sensitive content & search',
+    snap,
+    [],
+    elements,
+  );
+  assert.equal(xFilterInfo.kind, 'Filter');
+  assert.equal(xFilterInfo.category, 'Adult & NSFW');
+
+  const impInfo = formatFacetLabel('import:imp1', snap, [], elements);
+  assert.equal(impInfo.kind, 'Blocklist');
+  assert.equal(impInfo.category, 'Adult & NSFW');
+
+  // Searching "sensitive" or "nsfw" surfaces the parent website owning that filter
+  const nsfwMatches = buildUnifiedServices(
+    snap,
+    [],
+    'desktop',
+    'nsfw',
+    elements,
+  );
+  assert.deepEqual(
+    nsfwMatches.map((m) => m.domain),
+    ['onlyfans.com', 'reddit.com', 'x.com'],
+  );
 });

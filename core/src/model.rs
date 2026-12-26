@@ -1,7 +1,8 @@
 //! Serializable domain types for the shared core.
 
 use serde::{Deserialize, Serialize};
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, HashSet};
+use std::sync::Arc;
 
 use crate::catalog::ServiceDef;
 
@@ -180,8 +181,8 @@ pub struct StoreState {
     pub rule_lists: Vec<RuleList>,
     #[serde(default)]
     pub rule_members: BTreeMap<String, String>,
-    #[serde(default)]
-    pub imported_domains: BTreeMap<String, BTreeSet<String>>,
+    #[serde(default, skip_serializing)]
+    pub imported_domains: BTreeMap<String, HashSet<String>>,
     #[serde(default)]
     pub imported_last_refresh: BTreeMap<String, i64>,
 
@@ -261,8 +262,11 @@ pub struct ReconcilePlan {
     pub managed_apps: BTreeSet<String>,
     /// Web patterns (domains or full URL paths) blocked right now in the browser.
     pub blocked_web: BTreeSet<String>,
-    /// Domains the OS firewall/DNS must block for non-browser apps (controlled + imported).
-    pub firewall_domains: BTreeSet<String>,
+    /// Explicit user-controlled domains (subset of `firewall_domains`, kept compact for `/etc/hosts`).
+    #[serde(default)]
+    pub controlled_domains: BTreeSet<String>,
+    /// Domains the OS firewall/DNS must block for non-browser apps (controlled + imported, zero-copy shared).
+    pub firewall_domains: Arc<HashSet<String>>,
     /// Cosmetic element rule IDs (`"site|Name"`) that must be hidden right now.
     pub enabled_elements: BTreeSet<String>,
     /// Whether remote `cosmetics.json` rules are enabled.

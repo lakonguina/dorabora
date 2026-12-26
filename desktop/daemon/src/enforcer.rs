@@ -7,6 +7,7 @@ use std::net::UdpSocket;
 use std::os::unix::fs::PermissionsExt;
 use std::path::PathBuf;
 use std::process::{Command, Stdio};
+use std::sync::Arc;
 use std::time::Duration;
 
 use dorabora_core::ReconcilePlan;
@@ -32,6 +33,9 @@ pub struct EnforceReport {
 const HOSTS_BEGIN: &str = "# BEGIN DORABORA MANAGED BLOCK";
 const HOSTS_END: &str = "# END DORABORA MANAGED BLOCK";
 const NFT_TABLE: &str = "dorabora";
+/// Maximum domains mirrored into `/etc/hosts` when the local DNS filter is active, keeping glibc
+/// `getaddrinfo()` instant while `DnsFilterHandle` enforces 600,000+ domains in `O(labels)`.
+const MAX_HOSTS_FILE_DOMAINS: usize = 5_000;
 
 /// System files locked with ext4 immutability (`chattr +i`) while the daemon runs in production
 /// and uninstall is not authorized. Unlocked cleanly before legitimate upgrades or authorized uninstalls.
@@ -86,7 +90,8 @@ pub struct LinuxEnforcer {
     nft_installed: bool,
     nft_lockdown: bool,
     system_files_locked: bool,
-    last_firewall_domains: Option<BTreeSet<String>>,
+    last_firewall_domains: Option<Arc<HashSet<String>>>,
+    last_hosts_written: usize,
 }
 
 impl LinuxEnforcer {
@@ -101,6 +106,7 @@ impl LinuxEnforcer {
             nft_lockdown: false,
             system_files_locked: false,
             last_firewall_domains: None,
+            last_hosts_written: 0,
         }
     }
 
@@ -188,7 +194,7 @@ impl LinuxEnforcer {
                 if d.is_empty()
                     || !d
                         .bytes()
-                        .all(|b| b.is_ascii_alphanumeric() || b == b'.' || b == b'-')
+                        .all(|b| b.is_ascii_alphanumeric() || b == b'.' || b == b'-' || b == b'_')
                 {
                     continue;
                 }
@@ -388,16 +394,15 @@ impl PlatformEnforcer for LinuxEnforcer {
             }
         }
 
-        let domains_changed = self
-            .last_firewall_domains
-            .as_ref()
-            .is_none_or(|prev| prev != &plan.firewall_domains);
+        let domains_changed = self.last_firewall_domains.as_ref().is_none_or(|prev| {
+            !Arc::ptr_eq(prev, &plan.firewall_domains) && prev != &plan.firewall_domains
+        });
 
         let mut dns_domains_loaded = plan.firewall_domains.len();
         let mut nft_active = false;
         if let Some(ref dns) = self.dns_handle {
             if domains_changed {
-                dns.update_domains(&plan.firewall_domains);
+                dns.update_domains_arc(Arc::clone(&plan.firewall_domains));
             }
             if self.nft_enabled && !self.dry_run {
                 let want_nft = !plan.firewall_domains.is_empty();
@@ -427,14 +432,23 @@ impl PlatformEnforcer for LinuxEnforcer {
 
         let hosts_domains_written = match (&self.hosts_path, self.dry_run) {
             (Some(path), false) if domains_changed => {
-                Self::update_hosts_file(path, &plan.firewall_domains)?
+                let written = if self.dns_handle.is_some()
+                    && plan.firewall_domains.len() > MAX_HOSTS_FILE_DOMAINS
+                {
+                    Self::update_hosts_file(path, &plan.controlled_domains)?
+                } else {
+                    let sorted: BTreeSet<String> = plan.firewall_domains.iter().cloned().collect();
+                    Self::update_hosts_file(path, &sorted)?
+                };
+                self.last_hosts_written = written;
+                written
             }
-            (Some(_), false) => plan.firewall_domains.len(),
+            (Some(_), false) => self.last_hosts_written,
             _ => 0,
         };
 
         if domains_changed {
-            self.last_firewall_domains = Some(plan.firewall_domains.clone());
+            self.last_firewall_domains = Some(Arc::clone(&plan.firewall_domains));
         }
 
         Ok(EnforceReport {

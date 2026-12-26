@@ -17,8 +17,9 @@ fun Store.serviceDefs(): List<ServiceDef> =
     core.snapshot().services.map { ServiceDef(it.id, it.label, it.packages, it.domain) }
 
 fun Store.upsertService(def: ServiceDef) {
-    val existingLinuxApps =
-        core.snapshot().services.firstOrNull { it.id == def.id }?.linuxApps ?: emptyList()
+    val existing = core.snapshot().services.firstOrNull { it.id == def.id }
+    val existingLinuxApps = existing?.linuxApps ?: emptyList()
+    val existingCategory = existing?.category ?: "Custom"
     core.upsertService(
         FfiServiceDef(
             id = def.id,
@@ -26,6 +27,7 @@ fun Store.upsertService(def: ServiceDef) {
             packages = def.packages,
             linuxApps = existingLinuxApps,
             domain = def.domain,
+            category = existingCategory,
         )
     )
 }
