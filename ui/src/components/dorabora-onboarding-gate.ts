@@ -88,7 +88,7 @@ export function renderOnboardingGate(store: StoreController): TemplateResult {
                 <strong>1. Service scope.</strong> Dorabora provides self-commitment blocking and cross-device screen-time analytics linked to your Google account. The service is provided as-is without warranty of uninterrupted availability.
               </p>
               <p style="margin:0">
-                <strong>2. Activity &amp; diagnostic data.</strong> When signed in, Dorabora records foreground and open application durations on your linked PC and Android devices, visited website domains, query-stripped URL paths, referrer domains, truncated page titles, rule changes, block hits, and coarse device context signals. Technical crash reports and performance traces are processed via Sentry EU to improve stability.
+                <strong>2. Activity &amp; diagnostic data.</strong> When signed in, Dorabora records strictly active foreground application and focused browser tab durations on your linked computer and Android devices (visited website domains, query-stripped URL paths, and optional truncated page titles). Background tabs, idle or locked-screen time, notifications, and device location are never collected. Technical crash reports and performance traces are processed via Sentry EU without personal IP logging.
               </p>
               <p style="margin:0">
                 <strong>3. Storage &amp; security.</strong> Account metadata is stored in Google Cloud Firestore and activity records in Google Cloud BigQuery in region europe-west1, isolated strictly by your user identifier. Your data is never sold or shared with third-party advertisers.

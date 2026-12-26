@@ -28,20 +28,24 @@ object AppUsage {
         return mode == AppOpsManager.MODE_ALLOWED
     }
 
-    /** Exact foreground seconds today for [pkg] clipped to `[00:00, now]`. */
-    fun foregroundSecondsToday(context: Context, pkg: String): Long {
-        if (!hasPermission(context)) return 0L
+    /**
+     * Single-pass foreground seconds today for all [targetPkgs] clipped to `[00:00, now]`.
+     * Scans `UsageStatsManager.queryEvents` once instead of `O(K)` Binder dumps.
+     */
+    fun foregroundSecondsTodayMap(context: Context, targetPkgs: Set<String>): Map<String, Long> {
+        if (targetPkgs.isEmpty() || !hasPermission(context)) return emptyMap()
         val usm = context.getSystemService(Context.USAGE_STATS_SERVICE) as? UsageStatsManager
-            ?: return 0L
+            ?: return emptyMap()
         val dayStart = startOfDayMillis()
         val now = System.currentTimeMillis()
-        if (now <= dayStart) return 0L
+        if (now <= dayStart) return emptyMap()
 
-        val events = runCatching { usm.queryEvents(dayStart, now) }.getOrNull() ?: return 0L
+        val events = runCatching { usm.queryEvents(dayStart, now) }.getOrNull() ?: return emptyMap()
         val ev = UsageEvents.Event()
-        var activeSinceMs: Long? = null
+        val totalsMs = HashMap<String, Long>(targetPkgs.size)
+        var activePkg: String? = null
+        var activeSinceMs = 0L
         var activeClassName: String? = null
-        var totalMs = 0L
 
         while (events.hasNextEvent()) {
             events.getNextEvent(ev)
@@ -49,42 +53,51 @@ object AppUsage {
             val ts = ev.timeStamp.coerceIn(dayStart, now)
             when (ev.eventType) {
                 UsageEvents.Event.ACTIVITY_RESUMED -> {
-                    if (eventPkg == pkg) {
-                        if (activeSinceMs == null) activeSinceMs = ts
-                        activeClassName = ev.className
-                    } else if (activeSinceMs != null) {
-                        totalMs += (ts - activeSinceMs).coerceAtLeast(0L)
-                        activeSinceMs = null
+                    val curPkg = activePkg
+                    if (curPkg != null && curPkg != eventPkg) {
+                        totalsMs[curPkg] = (totalsMs[curPkg] ?: 0L) + (ts - activeSinceMs).coerceAtLeast(0L)
+                        activePkg = null
                         activeClassName = null
+                    }
+                    if (eventPkg in targetPkgs) {
+                        if (activePkg == null) activeSinceMs = ts
+                        activePkg = eventPkg
+                        activeClassName = ev.className
                     }
                 }
                 UsageEvents.Event.ACTIVITY_PAUSED,
                 UsageEvents.Event.ACTIVITY_STOPPED -> {
-                    if (eventPkg == pkg && activeSinceMs != null) {
+                    if (activePkg != null && eventPkg == activePkg) {
                         val cls = ev.className
                         if (cls.isNullOrEmpty() || activeClassName.isNullOrEmpty() || cls == activeClassName) {
-                            totalMs += (ts - activeSinceMs).coerceAtLeast(0L)
-                            activeSinceMs = null
+                            totalsMs[eventPkg] = (totalsMs[eventPkg] ?: 0L) + (ts - activeSinceMs).coerceAtLeast(0L)
+                            activePkg = null
                             activeClassName = null
                         }
                     }
                 }
                 UsageEvents.Event.SCREEN_NON_INTERACTIVE,
                 UsageEvents.Event.KEYGUARD_SHOWN -> {
-                    if (activeSinceMs != null) {
-                        totalMs += (ts - activeSinceMs).coerceAtLeast(0L)
-                        activeSinceMs = null
+                    val curPkg = activePkg
+                    if (curPkg != null) {
+                        totalsMs[curPkg] = (totalsMs[curPkg] ?: 0L) + (ts - activeSinceMs).coerceAtLeast(0L)
+                        activePkg = null
                         activeClassName = null
                     }
                 }
             }
         }
         val power = context.getSystemService(Context.POWER_SERVICE) as? PowerManager
-        if (activeSinceMs != null && (power == null || power.isInteractive)) {
-            totalMs += (now - activeSinceMs).coerceAtLeast(0L)
+        val curPkg = activePkg
+        if (curPkg != null && (power == null || power.isInteractive)) {
+            totalsMs[curPkg] = (totalsMs[curPkg] ?: 0L) + (now - activeSinceMs).coerceAtLeast(0L)
         }
-        return (totalMs / 1000L).coerceAtLeast(0L)
+        return totalsMs.mapValues { (_, ms) -> (ms / 1000L).coerceAtLeast(0L) }
     }
+
+    /** Exact foreground seconds today for [pkg] clipped to `[00:00, now]`. */
+    fun foregroundSecondsToday(context: Context, pkg: String): Long =
+        foregroundSecondsTodayMap(context, setOf(pkg))[pkg] ?: 0L
 
     private fun startOfDayMillis(): Long {
         val c = Calendar.getInstance().apply {

@@ -1,8 +1,10 @@
 package com.dorabora
 
 import android.content.Intent
+import android.content.IntentFilter
 import android.net.VpnService
 import android.os.ParcelFileDescriptor
+import androidx.core.content.ContextCompat
 import java.io.FileDescriptor
 import java.io.FileInputStream
 import java.io.FileOutputStream
@@ -23,6 +25,19 @@ class FilterVpnService : VpnService() {
     @Volatile private var activeSession: AtomicBoolean? = null
     private var tun: ParcelFileDescriptor? = null
     private var worker: Thread? = null
+    private var installGuard: InstallGuard? = null
+
+    override fun onCreate() {
+        super.onCreate()
+        val guard = InstallGuard()
+        val filter = IntentFilter(Intent.ACTION_PACKAGE_ADDED).apply {
+            addDataScheme("package")
+        }
+        runCatching {
+            ContextCompat.registerReceiver(this, guard, filter, ContextCompat.RECEIVER_EXPORTED)
+            installGuard = guard
+        }
+    }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         if (intent?.action == ACTION_STOP) {
@@ -68,6 +83,10 @@ class FilterVpnService : VpnService() {
     }
 
     override fun onDestroy() {
+        installGuard?.let { guard ->
+            runCatching { unregisterReceiver(guard) }
+            installGuard = null
+        }
         stop()
         super.onDestroy()
     }

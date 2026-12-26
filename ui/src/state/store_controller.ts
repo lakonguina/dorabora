@@ -111,15 +111,15 @@ export class StoreController {
 
   hostInfo: HostInfo = {
     platform: 'desktop',
-    appVersion: '0.9.0',
-    coreVersion: '0.9.0',
+    appVersion: '0.9.1',
+    coreVersion: '0.9.1',
     isDev: false,
     enforcementActive: true,
     enforcementSummary: '',
   };
 
   meta: CoreMeta = {
-    core_version: '0.9.0',
+    core_version: '0.9.1',
     element_catalog: [],
     delay_choices: [0, 5, 10, 20, 30, 60, 120, 360, 720, 1440],
     blocklist_presets: [],
@@ -411,13 +411,19 @@ export class StoreController {
     const [route, queryStr] = rawHash.split('?');
     if (route === 'blocked') {
       const params = new URLSearchParams(queryStr ?? '');
-      const target = params.get('url') ?? '';
+      const rawTarget = (params.get('url') ?? '').trim();
+      const safeTarget =
+        /^https?:\/\//i.test(rawTarget) ||
+        (/^[a-z0-9-]+(\.[a-z0-9-]+)+(\/.*)?$/i.test(rawTarget) &&
+          !/^(javascript|data|file|vbscript):/i.test(rawTarget))
+          ? rawTarget
+          : '';
       this.tabs = this.tabs.map((t) =>
         t.id === this.activeTabId
           ? {
               ...t,
-              url: target || BLOCKING_URL,
-              blockedUrl: target || 'this site',
+              url: safeTarget || BLOCKING_URL,
+              blockedUrl: safeTarget || 'this site',
             }
           : t,
       );
@@ -539,28 +545,49 @@ export class StoreController {
       throw lastErr;
     };
 
-    const [hostInfo, meta, snapshot, installedApps, sitePerms, cloudStatus] =
-      await Promise.all([
-        this.bridge.getHostInfo(),
+    const needsBlockingAssets =
+      !window.location.pathname.endsWith('/newtab.html') ||
+      window.location.hash.includes('blocking') ||
+      window.location.hash.includes('settings');
+
+    const [hostInfo, snapshot] = await Promise.all([
+      this.bridge.getHostInfo(),
+      withStartupRetry(() => this.bridge.getSnapshot()).catch(
+        (): Snapshot | null => this.snapshot,
+      ),
+    ]);
+
+    this.hostInfo = hostInfo;
+    this.snapshot = snapshot;
+
+    // Fetch secondary metadata, cloud status, and (when needed) installed apps asynchronously
+    // so `Ctrl+T` New Tab renders immediately without blocking on OS `.desktop` / icon scans.
+    const loadSecondary = async () => {
+      const [meta, installedApps, sitePerms, cloudStatus] = await Promise.all([
         withStartupRetry(() => this.bridge.getMeta()).catch(
           (): CoreMeta => this.meta,
         ),
-        withStartupRetry(() => this.bridge.getSnapshot()).catch(
-          (): Snapshot | null => this.snapshot,
-        ),
-        this.bridge.getInstalledApps().catch((): InstalledApp[] => []),
+        needsBlockingAssets
+          ? this.bridge.getInstalledApps().catch((): InstalledApp[] => [])
+          : Promise.resolve(this.installedApps),
         this.bridge
           .getSitePermissions()
           .catch((): SitePermissionsSnapshot => ({defaults: {}, overrides: {}})),
         this.bridge.cloudGetStatus().catch((): CloudAccountStatus | null => null),
       ]);
-
-    this.hostInfo = hostInfo;
-    this.meta = meta;
-    this.snapshot = snapshot;
-    this.installedApps = installedApps;
-    this.sitePermissions = sitePerms;
-    this.applyCloudStatus(cloudStatus);
+      this.meta = meta;
+      if (needsBlockingAssets) {
+        this.installedApps = installedApps;
+      }
+      this.sitePermissions = sitePerms;
+      this.applyCloudStatus(cloudStatus);
+      this.emitChange();
+    };
+    if (needsBlockingAssets) {
+      await loadSecondary();
+    } else {
+      void loadSecondary();
+    }
 
     this.unlistenHost = this.bridge.subscribe({
       onTabEvent: (ev) => this.applyNativeTabEvent(ev),
@@ -2703,8 +2730,16 @@ export class StoreController {
 
     if (hasDuePendingAction(this.snapshot, this.nowMs)) {
       void this.refreshSnapshot();
-    } else if (hasAnyPendingAction(this.snapshot)) {
-      this.emitChange();
+    } else if (!document.hidden && hasAnyPendingAction(this.snapshot)) {
+      const page = parseInternalPage(tab.url);
+      if (
+        page === 'blocking' ||
+        page === 'settings' ||
+        tab.blockedUrl !== null ||
+        this.mobileActiveSpace === 'blocking'
+      ) {
+        this.emitChange();
+      }
     }
   }
 }

@@ -5,6 +5,7 @@ import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
 import android.content.IntentFilter
+import android.os.Build
 import android.os.UserManager
 import androidx.webkit.WebViewCompat
 import java.util.TimeZone
@@ -20,6 +21,8 @@ object PolicyManager {
 
     private val reconcileRunning = AtomicBoolean(false)
     private val reconcileQueued = AtomicBoolean(false)
+    @Volatile private var lastAppliedBlockedApps: Set<String>? = null
+    @Volatile private var lastAppliedManagedApps: Set<String>? = null
 
     /**
      * Coalesced background reconcile: guarantees at most ONE background thread ever hammers
@@ -70,11 +73,17 @@ object PolicyManager {
             store.markRepaired()
         }
         val quotas = store.quotas()
-        foldAppUsage(context, store, quotas) // measure app foreground time into the shared list-quota counters
-        applyAppBlocks(dpm, admin, store, context, quotas, lines)
+        val hasUsagePerm = AppUsage.hasPermission(context)
+        val trackedApps = (
+            store.quotaListAppPackages() +
+                quotas.keys.filter { it.startsWith("app:") }.map { it.removePrefix("app:") }
+            ).toSet()
+        val usageMap = AppUsage.foregroundSecondsTodayMap(context, trackedApps)
+        foldAppUsage(store, trackedApps, usageMap)
+        applyAppBlocks(dpm, admin, store, context, quotas, hasUsagePerm, usageMap, lines)
         FirewallPolicy.apply(context, true, lockdown = store.firewallLockdown) // filter always on
         hardenAndDefaultBrowser(dpm, admin, pkg, lines)
-        val wake = listOfNotNull(nextWake, store.nextWindowBoundaryMillis(), appQuotaWake(context, store, quotas)).minOrNull()
+        val wake = listOfNotNull(nextWake, store.nextWindowBoundaryMillis(), appQuotaWake(store, quotas, usageMap)).minOrNull()
         PolicyAlarm.schedule(context, wake)
         if (wake != null) {
             val mins = ((wake - System.currentTimeMillis()) / 60_000L).coerceAtLeast(0)
@@ -92,23 +101,43 @@ object PolicyManager {
 
     // Each managed app: hidden (invisible) AND suspended (frozen), so a blocked app
     // can't be reopened. On unblock: the reverse.
-    /** App packages whose daily minutes quota is set and already spent today (system-measured). */
-    private fun quotaExhaustedApps(context: Context, quotas: Map<String, Int>): Set<String> =
-        quotas.entries.asSequence()
+    /**
+     * App packages whose daily minutes quota is set and already spent today (system-measured).
+     * Fails closed if Usage Access permission is revoked while app/list quotas exist, preventing
+     * quota bypass via Android Settings -> Special app access -> Usage access.
+     */
+    private fun quotaExhaustedApps(
+        store: Store,
+        quotas: Map<String, Int>,
+        hasUsagePerm: Boolean,
+        usageMap: Map<String, Long>,
+    ): Set<String> {
+        if (!hasUsagePerm) {
+            val direct = quotas.entries
+                .filter { it.key.startsWith("app:") && it.value > 0 }
+                .map { it.key.removePrefix("app:") }
+            return (direct + store.quotaListAppPackages()).toSet()
+        }
+        return quotas.entries.asSequence()
             .filter { it.key.startsWith("app:") }
             .map { it.key.removePrefix("app:") to it.value }
-            .filter { (pkg, limitMin) -> AppUsage.foregroundSecondsToday(context, pkg) >= limitMin * 60L }
+            .filter { (pkg, limitMin) -> (usageMap[pkg] ?: 0L) >= limitMin * 60L }
             .map { it.first }
             .toSet()
+    }
 
     /** Soonest instant an app or shared list-app quota runs out (to wake and freeze it), or null. */
-    private fun appQuotaWake(context: Context, store: Store, quotas: Map<String, Int>): Long? =
+    private fun appQuotaWake(
+        store: Store,
+        quotas: Map<String, Int>,
+        usageMap: Map<String, Long>,
+    ): Long? =
         quotas.entries.mapNotNull { (key, limitMin) ->
             val limit = limitMin * 60L
             when {
                 key.startsWith("app:") -> {
                     val pkg = key.removePrefix("app:")
-                    val used = AppUsage.foregroundSecondsToday(context, pkg)
+                    val used = usageMap[pkg] ?: 0L
                     if (used >= limit) nextMidnightMillis() else System.currentTimeMillis() + (limit - used) * 1000L
                 }
                 key.startsWith("list:") -> {
@@ -126,12 +155,13 @@ object PolicyManager {
      * Writes each quota-tracked app's system-measured foreground seconds today into the shared
      * usage counters (keyed `app:<pkg>`), covering both shared list quotas and standalone app quotas.
      */
-    private fun foldAppUsage(context: Context, store: Store, quotas: Map<String, Int>) {
-        val standaloneApps = quotas.keys
-            .filter { it.startsWith("app:") }
-            .map { it.removePrefix("app:") }
-        for (pkg in (store.quotaListAppPackages() + standaloneApps).distinct()) {
-            store.setUsageSeconds(ScheduleKeys.app(pkg), AppUsage.foregroundSecondsToday(context, pkg).toInt())
+    private fun foldAppUsage(
+        store: Store,
+        trackedApps: Set<String>,
+        usageMap: Map<String, Long>,
+    ) {
+        for (pkg in trackedApps) {
+            store.setUsageSeconds(ScheduleKeys.app(pkg), (usageMap[pkg] ?: 0L).toInt())
         }
     }
 
@@ -141,6 +171,8 @@ object PolicyManager {
         store: Store,
         context: Context,
         quotas: Map<String, Int>,
+        hasUsagePerm: Boolean,
+        usageMap: Map<String, Long>,
         lines: MutableList<String>,
     ) {
         val protectedPkgs = setOfNotNull(
@@ -150,16 +182,26 @@ object PolicyManager {
             "com.android.webview",
         )
         val quotaApps = quotas.keys.filter { it.startsWith("app:") }.map { it.removePrefix("app:") }.toSet()
-        val blocked = (store.effectiveBlockedApps() + quotaExhaustedApps(context, quotas)) - protectedPkgs
-        for (p in store.known + store.windowedAppPackages() + quotaApps + store.allAppFacets()) {
-            if (p in protectedPkgs) continue
-            if (p in blocked) {
-                runCatching { dpm.setPackagesSuspended(admin, arrayOf(p), true) }
-                runCatching { dpm.setApplicationHidden(admin, p, true) }
-            } else {
-                runCatching { dpm.setApplicationHidden(admin, p, false) }
-                runCatching { dpm.setPackagesSuspended(admin, arrayOf(p), false) }
+        val blocked = (store.effectiveBlockedApps() + quotaExhaustedApps(store, quotas, hasUsagePerm, usageMap)) - protectedPkgs
+        val managed = (store.known + store.windowedAppPackages() + quotaApps + store.allAppFacets()) - protectedPkgs
+
+        if (blocked != lastAppliedBlockedApps || managed != lastAppliedManagedApps) {
+            val toBlock = managed.intersect(blocked)
+            val toUnblock = managed - blocked
+            if (toBlock.isNotEmpty()) {
+                runCatching { dpm.setPackagesSuspended(admin, toBlock.toTypedArray(), true) }
+                for (p in toBlock) {
+                    runCatching { dpm.setApplicationHidden(admin, p, true) }
+                }
             }
+            if (toUnblock.isNotEmpty()) {
+                for (p in toUnblock) {
+                    runCatching { dpm.setApplicationHidden(admin, p, false) }
+                }
+                runCatching { dpm.setPackagesSuspended(admin, toUnblock.toTypedArray(), false) }
+            }
+            lastAppliedBlockedApps = blocked
+            lastAppliedManagedApps = managed
         }
         lines += "Blocked apps: ${blocked.size}"
     }
@@ -168,9 +210,15 @@ object PolicyManager {
         dpm: DevicePolicyManager, admin: ComponentName, pkg: String, lines: MutableList<String>,
     ) {
         runCatching { dpm.setUninstallBlocked(admin, pkg, true) }
-        // Maximum Device Owner hardening (preserving ADB debugging for local builds):
-        // blocks safe mode, guest/secondary user profiles, VPN tampering, system clock
-        // manipulation (which could fast-forward wait timers), and in-Settings factory reset.
+        // Prevent "Force stop" and "Clear storage" on Dorabora in Android Settings (API 30+).
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+            runCatching { dpm.setUserControlDisabledPackages(admin, listOf(pkg)) }
+        } else {
+            runCatching { dpm.addUserRestriction(admin, UserManager.DISALLOW_APPS_CONTROL) }
+        }
+        if (!BuildConfig.DEBUG) {
+            runCatching { dpm.addUserRestriction(admin, UserManager.DISALLOW_DEBUGGING_FEATURES) }
+        }
         for (restriction in HARDENING_RESTRICTIONS) {
             runCatching { dpm.addUserRestriction(admin, restriction) }
         }
@@ -215,6 +263,11 @@ object PolicyManager {
         if (dpm.isDeviceOwnerApp(pkg)) {
             OrphanRepair.run(dpm, admin, context.packageManager, emptySet(), pkg)
             runCatching { dpm.setAlwaysOnVpnPackage(admin, null, false) }
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                runCatching { dpm.setUserControlDisabledPackages(admin, emptyList()) }
+            }
+            runCatching { dpm.clearUserRestriction(admin, UserManager.DISALLOW_APPS_CONTROL) }
+            runCatching { dpm.clearUserRestriction(admin, UserManager.DISALLOW_DEBUGGING_FEATURES) }
             for (restriction in HARDENING_RESTRICTIONS) {
                 runCatching { dpm.clearUserRestriction(admin, restriction) }
             }

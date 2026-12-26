@@ -480,7 +480,12 @@ pub fn check_and_apply_standalone_update(current_version: &str) -> UpdateOutcome
         select_best_release_asset(&releases, |name| {
             #[cfg(target_os = "macos")]
             {
-                name.ends_with(".dmg") || name.ends_with(".tar.gz")
+                let arch_suffix = if env::consts::ARCH == "aarch64" {
+                    "_macos_arm64.dmg"
+                } else {
+                    "_macos_x64.dmg"
+                };
+                name.ends_with(arch_suffix)
             }
             #[cfg(target_os = "windows")]
             {

@@ -1,14 +1,10 @@
 /**
- * @fileoverview Fetches curated remote cosmetic rules from `cosmetics.json` and
- * applies them via CSP-immune `adoptedStyleSheets` (with a `<style>` fallback),
- * re-evaluating on SPA route transitions.
+ * @fileoverview Applies validated remote cosmetic rules cached in privileged
+ * extension storage (`remoteCosmeticsRules`) via CSP-immune `adoptedStyleSheets`
+ * without touching webpage `window.sessionStorage` or issuing per-origin fetches.
  */
 (() => {
   'use strict';
-
-  const SRC =
-      'https://raw.githubusercontent.com/lakonguina/dorabora/main/cosmetics.json';
-  const CACHE_KEY = '__forcelist_cosmetics_v1';
 
   let activeRules = null;
   let lastPath = null;
@@ -19,19 +15,19 @@
   }
 
   function cssFor(rules) {
-    const host = location.hostname.replace(/^www\./, '');
+    const host = location.hostname.replace(/^www\./, '').toLowerCase();
     const path = location.pathname || '/';
     const out = [];
     for (const rule of rules) {
-      if (!rule || !rule.host || !hostMatches(host, rule.host)) {
+      if (!rule || typeof rule.host !== 'string' || !hostMatches(host, rule.host)) {
         continue;
       }
-      if (rule.path && !path.startsWith(rule.path)) {
+      if (typeof rule.path === 'string' && !path.startsWith(rule.path)) {
         continue;
       }
-      if (rule.css) {
+      if (typeof rule.css === 'string' && rule.css) {
         out.push(rule.css);
-      } else if (rule.selectors && rule.selectors.length > 0) {
+      } else if (Array.isArray(rule.selectors) && rule.selectors.length > 0) {
         out.push(`${rule.selectors.join(',')}{display:none!important}`);
       }
     }
@@ -52,73 +48,56 @@
         adoptedSheet.replaceSync(css);
         return;
       }
-    } catch {
-      // Fall back to a <style> tag when constructable stylesheets are blocked.
-    }
+    } catch {}
 
     let existing = document.querySelector('style[data-forcelist="remote"]');
     if (!css) {
-      if (existing) {
-        existing.remove();
-      }
+      existing?.remove();
       return;
     }
     if (!existing) {
       existing = document.createElement('style');
       existing.setAttribute('data-forcelist', 'remote');
-      (document.head || document.documentElement).appendChild(existing);
+      (document.head || document.documentElement)?.appendChild(existing);
     }
     existing.textContent = css;
   }
 
   function syncPath() {
-    if (!activeRules) {
-      return;
-    }
+    if (!activeRules) return;
     const path = location.pathname || '/';
-    if (path === lastPath) {
-      return;
-    }
+    if (path === lastPath) return;
     lastPath = path;
     applyCss(cssFor(activeRules));
   }
 
-  function loadText(text) {
-    try {
-      activeRules = (JSON.parse(text) || {}).rules || [];
-    } catch {
-      return;
-    }
+  function setRules(rules) {
+    if (!Array.isArray(rules)) return;
+    activeRules = rules;
     lastPath = null;
     syncPath();
-    window.addEventListener('popstate', syncPath);
-    window.addEventListener('hashchange', syncPath);
-    setInterval(syncPath, 500);
   }
 
-  let cached = null;
-  try {
-    cached = sessionStorage.getItem(CACHE_KEY);
-  } catch {
-    cached = null;
-  }
-  if (cached) {
-    loadText(cached);
-    return;
-  }
+  window.navigation?.addEventListener?.('navigate', () => queueMicrotask(syncPath));
+  window.addEventListener('popstate', syncPath);
+  window.addEventListener('hashchange', syncPath);
+  setInterval(() => {
+    if (!document.hidden) syncPath();
+  }, 1000);
 
-  fetch(SRC, {cache: 'force-cache'})
-      .then((res) => (res.ok ? res.text() : null))
-      .then((text) => {
-        if (!text) {
-          return;
-        }
-        try {
-          sessionStorage.setItem(CACHE_KEY, text);
-        } catch {
-          // Ignore storage quota errors in private/restricted tabs.
-        }
-        loadText(text);
-      })
-      .catch(() => {});
+  const extApi = globalThis.browser ?? globalThis.chrome;
+  if (!extApi?.storage?.local) return;
+
+  extApi.storage.local
+    .get('remoteCosmeticsRules')
+    .then(({ remoteCosmeticsRules }) => {
+      if (Array.isArray(remoteCosmeticsRules)) setRules(remoteCosmeticsRules);
+    })
+    .catch(() => {});
+
+  extApi.storage.onChanged.addListener((changes, areaName) => {
+    if (areaName === 'local' && changes.remoteCosmeticsRules) {
+      setRules(changes.remoteCosmeticsRules.newValue || []);
+    }
+  });
 })();

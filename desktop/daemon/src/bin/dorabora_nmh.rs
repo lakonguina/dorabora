@@ -651,7 +651,13 @@ fn handle_oauth_listen<W: Write>(writer: &mut W) -> io::Result<()> {
                     Err(_) => continue,
                 });
                 let mut req_line = String::new();
-                if reader.read_line(&mut req_line).unwrap_or(0) == 0 {
+                if (&mut reader)
+                    .take(8_192)
+                    .read_line(&mut req_line)
+                    .unwrap_or(0)
+                    == 0
+                    || !req_line.ends_with('\n')
+                {
                     continue;
                 }
                 let mut parts = req_line.split_whitespace();
@@ -660,10 +666,15 @@ fn handle_oauth_listen<W: Write>(writer: &mut W) -> io::Result<()> {
 
                 let mut origin = String::new();
                 let mut content_len = 0usize;
+                let mut header_count = 0usize;
                 loop {
                     let mut hdr = String::new();
-                    if reader.read_line(&mut hdr).unwrap_or(0) == 0 || hdr == "\r\n" || hdr == "\n"
-                    {
+                    let hn = (&mut reader).take(8_192).read_line(&mut hdr).unwrap_or(0);
+                    if hn == 0 || !hdr.ends_with('\n') || hdr == "\r\n" || hdr == "\n" {
+                        break;
+                    }
+                    header_count += 1;
+                    if header_count > 64 {
                         break;
                     }
                     if let Some((k, v)) = hdr.split_once(':') {

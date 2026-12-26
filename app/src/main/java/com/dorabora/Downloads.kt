@@ -92,25 +92,52 @@ object Downloads {
         return null
     }
 
+    private fun isPrivateOrBlockedAddr(addr: InetAddress): Boolean {
+        if (
+            addr.isLoopbackAddress ||
+            addr.isAnyLocalAddress ||
+            addr.isLinkLocalAddress ||
+            addr.isSiteLocalAddress ||
+            addr.isMulticastAddress
+        ) {
+            return true
+        }
+        val bytes = addr.address ?: return true
+        if (bytes.size == 4) {
+            val b0 = bytes[0].toInt() and 0xff
+            val b1 = bytes[1].toInt() and 0xff
+            // Block 0.0.0.0/8 and RFC 6598 CGNAT 100.64.0.0/10
+            if (b0 == 0 || (b0 == 100 && b1 in 64..127)) return true
+        } else if (bytes.size == 16) {
+            val b0 = bytes[0].toInt() and 0xff
+            // Block RFC 4193 IPv6 Unique Local Addresses fc00::/7 (fc00..fdff)
+            if ((b0 and 0xfe) == 0xfc) return true
+        }
+        return false
+    }
+
     private fun validateHttpsUrl(raw: String): URL {
         val parsed = URL(raw)
         require(parsed.protocol.equals("https", ignoreCase = true)) {
             "Only HTTPS URLs are allowed"
         }
-        val host = parsed.host.lowercase()
-        require(host.isNotBlank() && host != "localhost" && !host.endsWith(".local")) {
+        require(parsed.userInfo.isNullOrEmpty()) {
+            "Credentials in URL are forbidden"
+        }
+        val host = parsed.host.lowercase().removeSurrounding("[", "]")
+        require(
+            host.isNotBlank() &&
+                host != "localhost" &&
+                !host.endsWith(".localhost") &&
+                !host.endsWith(".local") &&
+                !host.endsWith(".internal"),
+        ) {
             "Blocked target host"
         }
         val addrs = runCatching { InetAddress.getAllByName(host) }.getOrNull()
-        if (addrs != null) {
-            for (addr in addrs) {
-                require(
-                    !addr.isLoopbackAddress &&
-                        !addr.isAnyLocalAddress &&
-                        !addr.isLinkLocalAddress &&
-                        !addr.isSiteLocalAddress,
-                ) { "Blocked private/loopback address" }
-            }
+        require(!addrs.isNullOrEmpty()) { "Unable to resolve target host" }
+        for (addr in addrs) {
+            require(!isPrivateOrBlockedAddr(addr)) { "Blocked private/loopback address" }
         }
         return parsed
     }

@@ -39,12 +39,13 @@
     new MutationObserver(apply).observe(document.documentElement, {
       attributes: true,
       attributeFilter: [ATTR],
-      childList: true,
-      subtree: true,
     });
   }
+  window.navigation?.addEventListener?.('navigate', () => queueMicrotask(apply));
   window.addEventListener('popstate', apply);
   window.addEventListener('hashchange', apply);
   document.addEventListener('DOMContentLoaded', apply);
-  setInterval(apply, 350);
+  setInterval(() => {
+    if (!document.hidden) apply();
+  }, 750);
 })();

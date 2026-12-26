@@ -19,6 +19,67 @@ import {
 
 let cachedFirebaseApiKey = '';
 
+const AUTH_DB_NAME = 'dorabora_trusted_auth';
+const AUTH_STORE_NAME = 'kv';
+
+function openTrustedAuthDb() {
+  return new Promise((resolve, reject) => {
+    const req = indexedDB.open(AUTH_DB_NAME, 1);
+    req.onupgradeneeded = () => {
+      const db = req.result;
+      if (!db.objectStoreNames.contains(AUTH_STORE_NAME)) {
+        db.createObjectStore(AUTH_STORE_NAME);
+      }
+    };
+    req.onsuccess = () => resolve(req.result);
+    req.onerror = () => reject(req.error);
+  });
+}
+
+async function readTrustedCloudAuth() {
+  try {
+    const db = await openTrustedAuthDb();
+    const val = await new Promise((resolve, reject) => {
+      const tx = db.transaction(AUTH_STORE_NAME, 'readonly');
+      const r = tx.objectStore(AUTH_STORE_NAME).get('cloudAuth');
+      r.onsuccess = () => resolve(r.result || null);
+      r.onerror = () => reject(r.error);
+    });
+    db.close();
+    if (val) return val;
+  } catch {}
+  // One-time migration from legacy chrome.storage.local (immediately purged afterwards).
+  const legacy = await chrome.storage.local.get('cloudAuth');
+  if (legacy?.cloudAuth) {
+    await writeTrustedCloudAuth(legacy.cloudAuth);
+    await chrome.storage.local.remove('cloudAuth');
+    return legacy.cloudAuth;
+  }
+  return null;
+}
+
+async function writeTrustedCloudAuth(authObj) {
+  try {
+    const db = await openTrustedAuthDb();
+    await new Promise((resolve, reject) => {
+      const tx = db.transaction(AUTH_STORE_NAME, 'readwrite');
+      if (authObj) {
+        tx.objectStore(AUTH_STORE_NAME).put(authObj, 'cloudAuth');
+      } else {
+        tx.objectStore(AUTH_STORE_NAME).delete('cloudAuth');
+      }
+      tx.oncomplete = () => resolve();
+      tx.onerror = () => reject(tx.error);
+    });
+    db.close();
+  } catch {}
+}
+
+export async function clearCloudAuthStorage() {
+  await writeTrustedCloudAuth(null);
+  await chrome.storage.local.remove(['cloudAuth', 'cloudLastSyncError']);
+}
+
 async function resolveCoreCloudDefaults() {
   const hostInfo = await sendDaemonRpc({ nmh_op: 'nmh_host_info' });
   return {
@@ -65,12 +126,14 @@ export async function getOrCreateDeviceId(prefetchedHostInfo = null) {
 }
 
 export async function getCloudState(defaultApiUrl = DEFAULT_CLOUD_API_URL) {
-  const stored = await chrome.storage.local.get([
-    'cloudAuth',
-    'cloudPrefs',
-    'cloudLastSyncMs',
-    'cloudLastSyncError',
-    'cloudQueuedEvents',
+  const [auth, stored] = await Promise.all([
+    readTrustedCloudAuth(),
+    chrome.storage.local.get([
+      'cloudPrefs',
+      'cloudLastSyncMs',
+      'cloudLastSyncError',
+      'cloudQueuedEvents',
+    ]),
   ]);
   const prefs = {
     apiUrl: defaultApiUrl,
@@ -82,7 +145,7 @@ export async function getCloudState(defaultApiUrl = DEFAULT_CLOUD_API_URL) {
   };
   prefs.apiUrl = normalizeCloudApiUrl(prefs.apiUrl, defaultApiUrl);
   return {
-    auth: stored.cloudAuth || null,
+    auth,
     prefs,
     lastSyncMs: stored.cloudLastSyncMs || null,
     lastSyncError: stored.cloudLastSyncError || null,
@@ -214,7 +277,7 @@ export async function getFreshIdToken() {
     expiresAtMs:
       Date.now() + Math.max(60, Number(json.expires_in || 3600) - 120) * 1000,
   };
-  await chrome.storage.local.set({ cloudAuth: updatedAuth });
+  await writeTrustedCloudAuth(updatedAuth);
   return updatedAuth.idToken;
 }
 
@@ -309,14 +372,14 @@ export async function signInWithGoogleNativeTab(senderTab) {
   });
 
   const { prefs } = await getCloudState();
+  await writeTrustedCloudAuth({
+    uid: String(oauthResult.uid),
+    email: String(oauthResult.email || ''),
+    refreshToken: String(oauthResult.refreshToken),
+    idToken: String(oauthResult.idToken || ''),
+    expiresAtMs: Date.now() + 50 * 60 * 1000,
+  });
   await chrome.storage.local.set({
-    cloudAuth: {
-      uid: String(oauthResult.uid),
-      email: String(oauthResult.email || ''),
-      refreshToken: String(oauthResult.refreshToken),
-      idToken: String(oauthResult.idToken || ''),
-      expiresAtMs: Date.now() + 50 * 60 * 1000,
-    },
     cloudPrefs: {
       ...prefs,
       telemetryEnabled: true,

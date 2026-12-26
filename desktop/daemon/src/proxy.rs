@@ -10,9 +10,9 @@
 //! control stays at the hard-block check below plus the loopback-only bind; the system-wide DNS
 //! sinkhole still forces other apps through NXDOMAIN.
 
-use std::io::{self, BufRead, BufReader, Write};
+use std::io::{self, BufRead, BufReader, Read, Write};
 use std::net::{IpAddr, SocketAddr, TcpListener, TcpStream, ToSocketAddrs};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::Duration;
@@ -23,7 +23,15 @@ use crate::dns::resolve_host_upstream;
 use crate::DaemonState;
 
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
-const ACCEPT_POLL: Duration = Duration::from_millis(200);
+const MAX_PROXY_LINE_BYTES: u64 = 8_192;
+const MAX_INFLIGHT_PROXY_CLIENTS: usize = 256;
+
+struct ProxyClientGuard(Arc<AtomicUsize>);
+impl Drop for ProxyClientGuard {
+    fn drop(&mut self) {
+        self.0.fetch_sub(1, Ordering::SeqCst);
+    }
+}
 
 /// Live handle to the authenticated browser proxy server.
 #[derive(Clone)]
@@ -44,6 +52,7 @@ impl BrowserProxyHandle {
 
     pub fn stop(&self) {
         self.running.store(false, Ordering::SeqCst);
+        let _ = TcpStream::connect_timeout(&self.listen_addr, Duration::from_millis(50));
     }
 }
 
@@ -54,9 +63,9 @@ pub fn start_browser_proxy(
 ) -> io::Result<BrowserProxyHandle> {
     let listener = TcpListener::bind(bind_addr)?;
     let listen_addr = listener.local_addr()?;
-    listener.set_nonblocking(true)?;
 
     let running = Arc::new(AtomicBool::new(true));
+    let inflight = Arc::new(AtomicUsize::new(0));
 
     let handle = BrowserProxyHandle {
         listen_addr,
@@ -67,18 +76,27 @@ pub fn start_browser_proxy(
         while running.load(Ordering::SeqCst) {
             match listener.accept() {
                 Ok((stream, _)) => {
-                    let _ = stream.set_nonblocking(false);
+                    if !running.load(Ordering::SeqCst) {
+                        break;
+                    }
+                    let cur = inflight.fetch_add(1, Ordering::SeqCst);
+                    if cur >= MAX_INFLIGHT_PROXY_CLIENTS {
+                        inflight.fetch_sub(1, Ordering::SeqCst);
+                        continue;
+                    }
+                    let guard = ProxyClientGuard(Arc::clone(&inflight));
                     let conn_state = Arc::clone(&state);
                     thread::spawn(move || {
+                        let _keep = guard;
                         let _ = handle_client(stream, &conn_state);
                     });
                 }
-                Err(e) if e.kind() == io::ErrorKind::WouldBlock => {
-                    thread::sleep(ACCEPT_POLL);
-                }
                 Err(e) => {
+                    if !running.load(Ordering::SeqCst) {
+                        break;
+                    }
                     eprintln!("dorabora_daemon browser proxy accept error (retrying): {e}");
-                    thread::sleep(ACCEPT_POLL);
+                    thread::sleep(Duration::from_millis(50));
                 }
             }
         }
@@ -92,7 +110,14 @@ fn handle_client(mut client: TcpStream, state: &Arc<Mutex<DaemonState>>) -> io::
     let mut reader = BufReader::new(client.try_clone()?);
 
     let mut request_line = String::new();
-    if reader.read_line(&mut request_line)? == 0 {
+    let req_n = (&mut reader)
+        .take(MAX_PROXY_LINE_BYTES)
+        .read_line(&mut request_line)?;
+    if req_n == 0 {
+        return Ok(());
+    }
+    if !request_line.ends_with('\n') {
+        let _ = client.write_all(b"HTTP/1.1 414 URI Too Long\r\n\r\n");
         return Ok(());
     }
     let parts: Vec<&str> = request_line.split_whitespace().collect();
@@ -108,11 +133,14 @@ fn handle_client(mut client: TcpStream, state: &Arc<Mutex<DaemonState>>) -> io::
     let mut total_header_bytes = 0usize;
     loop {
         let mut line = String::new();
-        if reader.read_line(&mut line)? == 0 {
+        let n = (&mut reader)
+            .take(MAX_PROXY_LINE_BYTES)
+            .read_line(&mut line)?;
+        if n == 0 {
             break;
         }
         total_header_bytes += line.len();
-        if headers.len() >= 128 || total_header_bytes > 32_768 {
+        if !line.ends_with('\n') || headers.len() >= 128 || total_header_bytes > 32_768 {
             let _ = client.write_all(b"HTTP/1.1 431 Request Header Fields Too Large\r\n\r\n");
             return Ok(());
         }

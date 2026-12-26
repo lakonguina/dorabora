@@ -64,6 +64,20 @@
     }
   }
 
+  const observedShadows = new WeakSet();
+  let scanScheduled = false;
+
+  function scheduleScan() {
+    if (scanScheduled) return;
+    scanScheduled = true;
+    requestAnimationFrame(() => {
+      setTimeout(() => {
+        scanScheduled = false;
+        if (!document.hidden) apply();
+      }, 150);
+    });
+  }
+
   function scanSettingsAndSearchDom(rootNode) {
     if (!rootNode || !rootNode.querySelectorAll) return;
     const path = location.pathname || '/';
@@ -98,9 +112,17 @@
       }
     }
 
+    // Only walk custom elements (tag names containing `-`) for open ShadowRoots instead of `*`.
     const allEls = rootNode.querySelectorAll('*');
     for (const el of allEls) {
-      if (el.shadowRoot) {
+      if (el.tagName && el.tagName.includes('-') && el.shadowRoot) {
+        if (!observedShadows.has(el.shadowRoot)) {
+          observedShadows.add(el.shadowRoot);
+          new MutationObserver(scheduleScan).observe(el.shadowRoot, {
+            childList: true,
+            subtree: true,
+          });
+        }
         scanSettingsAndSearchDom(el.shadowRoot);
       }
     }
@@ -113,13 +135,16 @@
 
   apply();
   if (document.documentElement) {
-    new MutationObserver(apply).observe(document.documentElement, {
+    new MutationObserver(scheduleScan).observe(document.documentElement, {
       childList: true,
       subtree: true,
     });
   }
+  window.navigation?.addEventListener?.('navigate', () => queueMicrotask(apply));
   window.addEventListener('popstate', apply);
   window.addEventListener('hashchange', apply);
   document.addEventListener('DOMContentLoaded', apply);
-  setInterval(apply, 450);
+  setInterval(() => {
+    if (!document.hidden) apply();
+  }, 1200);
 })();

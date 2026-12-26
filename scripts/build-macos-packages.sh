@@ -198,15 +198,32 @@ cat > "${PROFILE_DIR}/NativeMessagingHosts/com.dorabora.daemon.json" <<EOF
 }
 EOF
 
-if [ ! -S "/var/run/dorabora/daemon.sock" ] && [ ! -S "${HOME}/Library/Application Support/Dorabora/dorabora.sock" ]; then
+socket_connectable() {
+  python3 - "$1" <<'PY' >/dev/null 2>&1
+import socket, sys
+s = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+s.settimeout(0.25)
+try:
+    s.connect(sys.argv[1])
+except Exception:
+    sys.exit(1)
+finally:
+    s.close()
+PY
+}
+
+LOCAL_SOCK="${HOME}/Library/Application Support/Dorabora/dorabora.sock"
+if ! socket_connectable "/var/run/dorabora/daemon.sock" && ! socket_connectable "${LOCAL_SOCK}"; then
   mkdir -p "${HOME}/Library/Application Support/Dorabora"
+  rm -f "${LOCAL_SOCK}"
   DORABORA_DRY_RUN="0" \
+  DORABORA_PROXY_LISTEN="127.0.0.1:0" \
   DORABORA_STATE_PATH="${HOME}/Library/Application Support/Dorabora/state.json" \
-  DORABORA_SOCKET_PATH="${HOME}/Library/Application Support/Dorabora/dorabora.sock" \
+  DORABORA_SOCKET_PATH="${LOCAL_SOCK}" \
   "${RES_DIR}/bin/dorabora_daemon" >/dev/null 2>&1 &
 fi
 
-if command -v python3 >/dev/null 2>&1; then
+if command -v python3 >/dev/null 2>&1 && [ ! -e "${PROFILE_DIR}/SingletonLock" ]; then
   python3 - "${PROFILE_DIR}/Default/Preferences" <<'PY'
 import json, os, sys
 path = sys.argv[1]
@@ -217,9 +234,17 @@ if os.path.isfile(path):
             data = json.load(f)
     except Exception:
         data = {}
-data.setdefault("NewTabPage", {})["FooterVisible"] = False
-data.setdefault("ntp_footer", {}).setdefault("settings", {})["extension_attribution"] = False
-data["ntp_footer"]["settings"]["management_notice"] = False
+if not isinstance(data, dict):
+    data = {}
+ntp_page = data.setdefault("NewTabPage", {})
+if isinstance(ntp_page, dict):
+    ntp_page["FooterVisible"] = False
+ntp_footer = data.setdefault("ntp_footer", {})
+if isinstance(ntp_footer, dict):
+    settings = ntp_footer.setdefault("settings", {})
+    if isinstance(settings, dict):
+        settings["extension_attribution"] = False
+        settings["management_notice"] = False
 with open(path, "w", encoding="utf-8") as f:
     json.dump(data, f)
 PY
@@ -242,7 +267,11 @@ LAUNCHER
 
   ln -s /Applications "${stage_dir}/Applications"
   xattr -cr "${app_dir}" || true
-  codesign --force --deep --sign - "${app_dir}"
+  # Sign our Rust binaries and outer Dorabora.app WITHOUT `--deep` so Chromium.app's
+  # upstream inside-out V8 JIT & sandbox helper entitlements remain untouched.
+  codesign --force --sign - "${app_dir}/Contents/Resources/bin/dorabora_daemon"
+  codesign --force --sign - "${app_dir}/Contents/Resources/bin/dorabora_nmh"
+  codesign --force --sign - "${app_dir}"
 
   hdiutil create \
     -volname "Dorabora" \

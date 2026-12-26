@@ -46,7 +46,6 @@ internal class AndroidUiBridge(
     @JavascriptInterface
     fun getHostInfoJson(): String {
         val isOwner = PolicyManager.isDeviceOwnerFast(appContext)
-        PolicyManager.reconcileAsync(appContext)
         val summary = if (isOwner) {
             "Device Owner active · system-wide protection enforced."
         } else {

@@ -458,7 +458,7 @@ impl PlatformEnforcer for LinuxEnforcer {
                 .is_some_and(|p| is_system_daemon_flag_path(p));
 
         if let Some(ref flag_path) = self.uninstall_flag_path {
-            if plan.uninstall_authorized {
+            if plan.uninstall_authorized || plan.zero_delay_unlocked {
                 if !flag_path.exists() {
                     if let Some(parent) = flag_path.parent() {
                         let _ = fs::create_dir_all(parent);
@@ -492,9 +492,15 @@ impl PlatformEnforcer for LinuxEnforcer {
             });
         }
 
-        if is_system_daemon && !self.system_files_locked {
-            set_system_files_immutable(true);
-            self.system_files_locked = true;
+        if is_system_daemon {
+            let should_lock_files = !plan.zero_delay_unlocked;
+            if should_lock_files && !self.system_files_locked {
+                set_system_files_immutable(true);
+                self.system_files_locked = true;
+            } else if !should_lock_files && self.system_files_locked {
+                set_system_files_immutable(false);
+                self.system_files_locked = false;
+            }
         }
 
         let matched = Self::find_matching_pids(&plan.blocked_apps);
@@ -549,16 +555,27 @@ impl PlatformEnforcer for LinuxEnforcer {
 
         let hosts_domains_written = match (&self.hosts_path, self.dry_run) {
             (Some(path), false) if domains_changed => {
-                let written = if self.dns_handle.is_some()
-                    && plan.firewall_domains.len() > MAX_HOSTS_FILE_DOMAINS
-                {
-                    Self::update_hosts_file(path, &plan.controlled_domains)?
+                // Always cap OS `hosts` entries to `MAX_HOSTS_FILE_DOMAINS` across Linux, macOS,
+                // and Windows so 600k+ mega-lists never freeze Windows `Dnscache` or `mDNSResponder`.
+                let res = if plan.firewall_domains.len() > MAX_HOSTS_FILE_DOMAINS {
+                    Self::update_hosts_file(path, &plan.controlled_domains)
                 } else {
                     let sorted: BTreeSet<String> = plan.firewall_domains.iter().cloned().collect();
-                    Self::update_hosts_file(path, &sorted)?
+                    Self::update_hosts_file(path, &sorted)
                 };
-                self.last_hosts_written = written;
-                written
+                match res {
+                    Ok(written) => {
+                        self.last_hosts_written = written;
+                        written
+                    }
+                    Err(e) if e.kind() == io::ErrorKind::PermissionDenied => {
+                        // Unprivileged user-mode fallback (portable .zip / .dmg without sudo):
+                        // record domain generation so we don't retry every 5s.
+                        self.last_firewall_domains = Some(Arc::clone(&plan.firewall_domains));
+                        0
+                    }
+                    Err(e) => return Err(e),
+                }
             }
             (Some(_), false) => self.last_hosts_written,
             _ => 0,

@@ -3,23 +3,38 @@ package com.dorabora
 import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
+import java.util.concurrent.atomic.AtomicBoolean
 
-/** Wakes reconciliation: a due delay (alarm) or a phone reboot. */
+/** Internal alarm wakeup (`android:exported="false"`) coalesced to single-flight execution. */
 class TickReceiver : BroadcastReceiver() {
     override fun onReceive(context: Context, intent: Intent) {
-        val app = context.applicationContext
+        if (intent.action != PolicyAlarm.ACTION_TICK) return
         val pending = goAsync()
-        Thread {
-            try {
-                runCatching { PolicyManager.reconcile(app) }
-                    .onFailure { FirebaseCloud.recordNonFatal(app, it, "tick_reconcile") }
-                Updater.checkInBackground(app)
-                ImportedLists.refreshInBackground(app)
-                FirebaseCloud.recordSample(app, false, null)
-                FirebaseCloud.syncOnExecutorBlocking(app)
-            } finally {
-                pending.finish()
+        enqueueTickWork(context.applicationContext) {
+            pending.finish()
+        }
+    }
+
+    companion object {
+        private val inFlight = AtomicBoolean(false)
+
+        fun enqueueTickWork(app: Context, onComplete: (() -> Unit)? = null) {
+            if (!inFlight.compareAndSet(false, true)) {
+                onComplete?.invoke()
+                return
             }
-        }.apply { isDaemon = true }.start()
+            Thread {
+                try {
+                    runCatching { PolicyManager.reconcile(app) }
+                        .onFailure { FirebaseCloud.recordNonFatal(app, it, "tick_reconcile") }
+                    Updater.checkInBackground(app)
+                    ImportedLists.refreshInBackground(app)
+                    FirebaseCloud.syncOnExecutorBlocking(app)
+                } finally {
+                    inFlight.set(false)
+                    onComplete?.invoke()
+                }
+            }.apply { isDaemon = true }.start()
+        }
     }
 }

@@ -18,6 +18,7 @@ import {
   acceptCloudTerms,
   broadcastCloudStatus,
   buildCloudStatus,
+  clearCloudAuthStorage,
   fetchCloudStatsOverview,
   pushTelemetryConfigToDaemon,
   signInWithGoogleNativeTab,
@@ -152,8 +153,6 @@ async function bootstrapAlarmsAndState() {
   await syncAllFromDaemon();
 }
 
-scheduleStartupNewTabUpgrade();
-
 chrome.windows.onCreated.addListener(() => {
   scheduleStartupNewTabUpgrade();
 });
@@ -179,7 +178,7 @@ chrome.runtime.onStartup.addListener(async () => {
 chrome.alarms.onAlarm.addListener(async (alarm) => {
   if (alarm.name === TICK_ALARM) {
     await sampleTelemetryAndQuotaTick();
-    await syncAllFromDaemon();
+    await syncAllFromDaemon(false);
   } else if (alarm.name === CLOUD_SYNC_ALARM) {
     await syncTelemetryToCloud();
   }
@@ -215,13 +214,45 @@ chrome.tabs.onActivated.addListener(async ({ tabId }) => {
 
 chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
   (async () => {
-    if (!message || typeof message !== 'object') {
-      sendResponse({ ok: false, error: 'Invalid message' });
+    if (!message || typeof message !== 'object' || sender?.id !== chrome.runtime.id) {
+      sendResponse({ ok: false, error: 'Unauthorized sender' });
+      return;
+    }
+
+    const uiPrefix = chrome.runtime.getURL('ui/');
+    const isTrustedUi = Boolean(
+      typeof sender.url === 'string' &&
+        sender.url.startsWith(uiPrefix) &&
+        (sender.frameId === 0 || sender.frameId === undefined),
+    );
+
+    // Content scripts injected into arbitrary web pages may ONLY request switching to the Blocking tab.
+    if (!isTrustedUi) {
+      if (
+        message.type === 'switch_space' &&
+        message.space === 'blocking' &&
+        sender.frameId === 0
+      ) {
+        await openOrFocusDoraboraSpace('blocking', sender.tab);
+        sendResponse({ ok: true });
+      } else {
+        sendResponse({ ok: false, error: 'Forbidden from content script' });
+      }
       return;
     }
 
     if (message.type === 'daemon_rpc') {
-      const resp = await sendDaemonRpc(message.payload);
+      const payload = message.payload;
+      if (
+        !payload ||
+        typeof payload !== 'object' ||
+        'nmh_op' in payload ||
+        typeof payload.op !== 'string'
+      ) {
+        sendResponse({ status: 'error', message: 'Invalid daemon RPC payload' });
+        return;
+      }
+      const resp = await sendDaemonRpc(payload);
       if (
         (resp?.status === 'snapshot' || resp?.status === 'created_list') &&
         resp.snapshot
@@ -354,7 +385,7 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
 
     if (message.type === 'cloud_sign_out') {
       await sendDaemonRpc({ op: 'flush_telemetry' });
-      await chrome.storage.local.remove(['cloudAuth', 'cloudLastSyncError']);
+      await clearCloudAuthStorage();
       await pushTelemetryConfigToDaemon();
       sendResponse({ status: await broadcastCloudStatus() });
       return;

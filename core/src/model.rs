@@ -274,9 +274,12 @@ pub struct ReconcilePlan {
     /// Whether strict firewall lockdown (block DoT / fail-closed bypasses) is enabled.
     #[serde(default)]
     pub firewall_lockdown: bool,
-    /// Whether delay-gated uninstallation is currently unlocked.
+    /// Whether delay-gated uninstallation was explicitly authorized and matured.
     #[serde(default)]
     pub uninstall_authorized: bool,
+    /// Whether configured unlock wait time is currently `0` (`Off`), allowing immediate OS package removal without disabling active rules.
+    #[serde(default)]
+    pub zero_delay_unlocked: bool,
     /// Next wall-clock instant (epoch ms) when effective state may flip.
     pub next_wake_ms: Option<i64>,
 }

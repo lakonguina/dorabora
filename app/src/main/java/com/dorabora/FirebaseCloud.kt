@@ -84,6 +84,7 @@ object FirebaseCloud {
                     options.release = "dorabora-android@${BuildConfig.VERSION_NAME}"
                     options.environment = if (BuildConfig.DEBUG) "dev" else "production"
                     options.tracesSampleRate = if (BuildConfig.DEBUG) 1.0 else 0.1
+                    options.isSendDefaultPii = false
                     options.isAnrEnabled = true
                     options.isEnableNdk = true
                     options.isAttachStacktrace = true

@@ -34,7 +34,7 @@ WizardStyle=modern
 CloseApplications=force
 
 [Files]
-Source: "{#StageDir}\*"; DestDir: "{app}"; Flags: ignoreversion recursesubdirs createallsubdirs
+Source: "{#StageDir}\*"; DestDir: "{app}"; Flags: ignoreversion recursesubdirs createallsubdirs overwritereadonly
 
 [Icons]
 Name: "{autoprograms}\Dorabora"; Filename: "{app}\Dorabora.exe"; IconFilename: "{app}\dorabora.ico"
@@ -57,6 +57,19 @@ Filename: "{app}\Dorabora.exe"; Description: "Launch Dorabora"; Flags: nowait po
 Filename: "powershell.exe"; Parameters: "-NoProfile -ExecutionPolicy Bypass -File ""{app}\uninstall-service.ps1"""; Flags: runhidden waituntilterminated; RunOnceId: "RemoveDoraboraService"
 
 [Code]
+function PrepareToInstall(var NeedsRestart: Boolean): String;
+var
+  ResultCode: Integer;
+begin
+  { Stop existing SYSTEM tasks & daemon and clear Read-Only attributes so legitimate upgrades succeed cleanly. }
+  Exec('schtasks.exe', '/End /TN "DoraboraWatchdog"', '', SW_HIDE, ewWaitUntilTerminated, ResultCode);
+  Exec('schtasks.exe', '/Delete /TN "DoraboraWatchdog" /F', '', SW_HIDE, ewWaitUntilTerminated, ResultCode);
+  Exec('schtasks.exe', '/End /TN "DoraboraDaemon"', '', SW_HIDE, ewWaitUntilTerminated, ResultCode);
+  Exec('taskkill.exe', '/IM dorabora_daemon.exe /F', '', SW_HIDE, ewWaitUntilTerminated, ResultCode);
+  Exec('attrib.exe', '-R "' + ExpandConstant('{app}\*') + '" /S', '', SW_HIDE, ewWaitUntilTerminated, ResultCode);
+  Result := '';
+end;
+
 function InitializeUninstall(): Boolean;
 var
   StatePath: String;

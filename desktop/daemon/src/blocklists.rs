@@ -5,7 +5,9 @@ use std::net::ToSocketAddrs;
 use std::process::Command;
 use std::sync::{Arc, Mutex};
 
-use dorabora_core::{expand_blocklist_sources, parse_and_merge_blocklists, time};
+use dorabora_core::{
+    cloud::is_blocked_ssrf_host, expand_blocklist_sources, parse_and_merge_blocklists, time,
+};
 
 use crate::{hide_console_window, DaemonState};
 
@@ -83,62 +85,68 @@ pub fn fetch_and_parse_blocklist(source_url: &str) -> Result<HashSet<String>, St
     Ok(domains)
 }
 
-fn is_safe_public_https_url(url: &str) -> bool {
+fn resolve_safe_public_https_ip(url: &str) -> Option<(String, u16, std::net::IpAddr)> {
     let trimmed = url.trim();
     if !trimmed.starts_with("https://")
         || trimmed.chars().any(|c| c.is_whitespace() || c.is_control())
     {
-        return false;
+        return None;
     }
     let rest = &trimmed["https://".len()..];
     let authority = rest.split(['/', '?', '#']).next().unwrap_or("");
-    let host_port = authority.rsplit('@').next().unwrap_or(authority);
-    let host = host_port
-        .split(':')
-        .next()
-        .unwrap_or("")
-        .trim()
-        .to_ascii_lowercase();
-    if host.is_empty() || host == "localhost" || host.ends_with(".local") {
-        return false;
+    if authority.is_empty() || authority.contains('@') {
+        return None;
     }
-    if let Ok(addrs) = (host.as_str(), 443u16).to_socket_addrs() {
-        for addr in addrs {
-            let ip = addr.ip();
-            let is_private_v4 = match ip {
-                std::net::IpAddr::V4(v4) => v4.is_private() || v4.is_link_local(),
-                std::net::IpAddr::V6(v6) => (v6.segments()[0] & 0xfe00) == 0xfc00,
-            };
-            if ip.is_loopback() || ip.is_unspecified() || is_private_v4 {
-                return false;
-            }
+    let (host, port) = if let Some(bracketed) = authority.strip_prefix('[') {
+        let (h, tail) = bracketed.split_once(']')?;
+        let p = if tail.is_empty() {
+            443u16
+        } else {
+            tail.strip_prefix(':')?.parse::<u16>().ok()?
+        };
+        (h.trim().to_ascii_lowercase(), p)
+    } else if let Some((h, p_str)) = authority.rsplit_once(':') {
+        let p = p_str.parse::<u16>().ok()?;
+        (h.trim().to_ascii_lowercase(), p)
+    } else {
+        (authority.trim().to_ascii_lowercase(), 443u16)
+    };
+    if host.is_empty() || is_blocked_ssrf_host(&host) {
+        return None;
+    }
+    let addrs: Vec<_> = (host.as_str(), port).to_socket_addrs().ok()?.collect();
+    if addrs.is_empty() {
+        return None;
+    }
+    for addr in &addrs {
+        if is_blocked_ssrf_host(&addr.ip().to_string()) {
+            return None;
         }
     }
-    true
+    Some((host, port, addrs[0].ip()))
 }
 
 fn fetch_url_text(url: &str) -> Option<String> {
-    if !is_safe_public_https_url(url) {
-        return None;
-    }
+    let (host, port, validated_ip) = resolve_safe_public_https_ip(url)?;
     let mut cmd = Command::new("curl");
-    let out = hide_console_window(&mut cmd)
-        .args([
-            "-fsSL",
-            "--compressed",
-            "--max-time",
-            "25",
-            "--max-filesize",
-            "33554432",
-            "--proto",
-            "=https",
-            "--proto-redir",
-            "=https",
-            "--",
-            url.trim(),
-        ])
-        .output()
-        .ok()?;
+    let mut args = vec![
+        "-fsS".to_string(),
+        "--compressed".to_string(),
+        "--max-time".to_string(),
+        "25".to_string(),
+        "--max-filesize".to_string(),
+        "33554432".to_string(),
+        "--proto".to_string(),
+        "=https".to_string(),
+    ];
+    // Pin DNS resolution to the pre-validated IP when `host` is a domain name (blocks DNS rebinding).
+    if host.parse::<std::net::IpAddr>().is_err() {
+        args.push("--resolve".to_string());
+        args.push(format!("{host}:{port}:{validated_ip}"));
+    }
+    args.push("--".to_string());
+    args.push(url.trim().to_string());
+    let out = hide_console_window(&mut cmd).args(&args).output().ok()?;
     if !out.status.success() {
         return None;
     }

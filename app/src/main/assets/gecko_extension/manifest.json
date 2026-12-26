@@ -1,7 +1,7 @@
 {
   "manifest_version": 2,
   "name": "Dorabora Core Extension",
-  "version": "0.9.0",
+  "version": "0.9.1",
   "description": "Shared PC/Android cosmetic feed hider and Chrome surface sampler.",
   "browser_specific_settings": {
     "gecko": {

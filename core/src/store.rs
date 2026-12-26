@@ -337,6 +337,9 @@ impl Store {
     }
 
     pub fn set_firewall_lockdown(&mut self, on: bool) {
+        if !on && self.effective_uninstall_delay_min() > 0 && !self.state.uninstall_authorized {
+            return;
+        }
         self.state.firewall_lockdown = on;
     }
 
@@ -345,6 +348,9 @@ impl Store {
     }
 
     pub fn set_remote_cosmetics_enabled(&mut self, on: bool) {
+        if !on && self.effective_uninstall_delay_min() > 0 && !self.state.uninstall_authorized {
+            return;
+        }
         self.state.remote_cosmetics_enabled = on;
     }
 
@@ -682,10 +688,17 @@ impl Store {
         if matches!(
             lower.as_str(),
             "" | "dorabora"
+                | "dorabora.exe"
                 | "dorabora-desktop"
                 | "dorabora_daemon"
+                | "dorabora_daemon.exe"
+                | "dorabora_nmh"
+                | "dorabora_nmh.exe"
+                | "dorabora_launcher"
+                | "dorabora_launcher.exe"
                 | "electron"
                 | "com.dorabora"
+                | "com.dorabora.browser"
                 | "com.dorabora.desktop"
                 | "tst-desktop"
                 | "tst_daemon"
@@ -693,6 +706,28 @@ impl Store {
                 | "tstfaasaopwsw-desktop"
                 | "com.tstfaasaopwsw"
                 | "com.tstfaasaopwsw.desktop"
+                | "csrss"
+                | "wininit"
+                | "winlogon"
+                | "lsass"
+                | "services"
+                | "smss"
+                | "svchost"
+                | "explorer"
+                | "dwm"
+                | "sihost"
+                | "taskhostw"
+                | "ctfmon"
+                | "conhost"
+                | "msmpeng"
+                | "launchd"
+                | "windowserver"
+                | "loginwindow"
+                | "systemd"
+                | "dbus-daemon"
+                | "gnome-shell"
+                | "kwin_wayland"
+                | "kwin_x11"
         ) {
             return;
         }
@@ -2058,6 +2093,7 @@ impl Store {
             remote_cosmetics_enabled: self.state.remote_cosmetics_enabled,
             firewall_lockdown: self.state.firewall_lockdown,
             uninstall_authorized: self.state.uninstall_authorized,
+            zero_delay_unlocked: self.effective_uninstall_delay_min() <= 0,
             next_wake_ms,
         }
     }
@@ -2105,10 +2141,18 @@ impl Store {
 
         let services = self.service_defs();
         let rule_lists = self.rule_lists();
-        let mut list_members = BTreeMap::new();
+        let mut list_members: BTreeMap<String, Vec<String>> = rule_lists
+            .iter()
+            .map(|l| (l.id.clone(), Vec::new()))
+            .collect();
+        for facet in self.active_facets() {
+            let lid = self.list_id_of(&facet);
+            if let Some(vec) = list_members.get_mut(&lid) {
+                vec.push(facet);
+            }
+        }
         let mut list_import_counts = BTreeMap::new();
         for l in &rule_lists {
-            list_members.insert(l.id.clone(), self.members_of(&l.id));
             if l.is_imported() {
                 list_import_counts.insert(l.id.clone(), self.import_count(&l.id));
             }

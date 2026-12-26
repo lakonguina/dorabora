@@ -18,6 +18,7 @@ pub fn collect_running_pids() -> Vec<(u32, Vec<String>)> {
 
     #[cfg(target_os = "linux")]
     {
+        use std::os::unix::fs::MetadataExt;
         let mut out = Vec::new();
         let Ok(entries) = fs::read_dir("/proc") else {
             return out;
@@ -30,11 +31,16 @@ pub fn collect_running_pids() -> Vec<(u32, Vec<String>)> {
             let Ok(pid) = name.parse::<u32>() else {
                 continue;
             };
-            if pid == self_pid {
+            if pid <= 1 || pid == self_pid {
+                continue;
+            }
+            let proc_path = entry.path();
+            // Never meter or terminate root/system daemons (UID < 1000).
+            if fs::metadata(&proc_path).is_ok_and(|m| m.uid() < 1000) {
                 continue;
             }
             names.clear();
-            collect_pid_names(&entry.path(), &mut names);
+            collect_pid_names(&proc_path, &mut names);
             if !names.is_empty() {
                 out.push((pid, names.iter().cloned().collect()));
             }
@@ -45,7 +51,7 @@ pub fn collect_running_pids() -> Vec<(u32, Vec<String>)> {
     #[cfg(target_os = "macos")]
     {
         let mut cmd = Command::new("/bin/ps");
-        cmd.args(["-axo", "pid=,comm="])
+        cmd.args(["-axo", "pid=,uid=,comm="])
             .stdin(Stdio::null())
             .stderr(Stdio::null());
         if let Ok(output) = cmd.output() {
@@ -80,8 +86,8 @@ pub fn collect_running_pids() -> Vec<(u32, Vec<String>)> {
     }
 }
 
-/// Parses macOS/BSD `ps -axo pid=,comm=` lines into `(pid, candidate_app_ids)`.
-/// Extracts both the executable basename (`steam_osx`) and any enclosing `.app` bundle stem (`steam`).
+/// Parses macOS/BSD `ps -axo pid=,uid=,comm=` (or `pid=,comm=`) lines into `(pid, candidate_app_ids)`.
+/// Skips system processes (`uid < 501` or `/System/*`), and skips Dorabora's own `.app` bundle.
 pub fn parse_ps_comm_output(output: &str, self_pid: u32) -> Vec<(u32, Vec<String>)> {
     let mut out = Vec::new();
     for raw in output.lines() {
@@ -96,12 +102,34 @@ pub fn parse_ps_comm_output(output: &str, self_pid: u32) -> Vec<(u32, Vec<String
         let Ok(pid) = pid_str.trim().parse::<u32>() else {
             continue;
         };
-        if pid == self_pid {
+        if pid <= 1 || pid == self_pid {
             continue;
         }
-        let Some(comm_raw) = parts.next().map(str::trim).filter(|s| !s.is_empty()) else {
+        let Some(after_pid) = parts.next().map(str::trim).filter(|s| !s.is_empty()) else {
             continue;
         };
+        // Support both `pid=,uid=,comm=` and legacy `pid=,comm=` test fixtures.
+        let comm_raw = {
+            let mut sub = after_pid.splitn(2, char::is_whitespace);
+            let first = sub.next().unwrap_or("");
+            if let (Ok(uid), Some(rest)) = (first.trim().parse::<u32>(), sub.next()) {
+                if uid < 501 {
+                    continue;
+                }
+                rest.trim()
+            } else {
+                after_pid
+            }
+        };
+        if comm_raw.is_empty()
+            || comm_raw.contains("/Dorabora.app/")
+            || comm_raw.starts_with("/System/Library/")
+            || comm_raw.starts_with("/usr/libexec/")
+            || comm_raw.starts_with("/sbin/")
+            || comm_raw.starts_with("/usr/sbin/")
+        {
+            continue;
+        }
         let mut names = Vec::new();
         if let Some(base) = Path::new(comm_raw).file_name().and_then(|s| s.to_str()) {
             let clean = base.trim().to_ascii_lowercase();
@@ -129,7 +157,8 @@ pub fn parse_ps_comm_output(output: &str, self_pid: u32) -> Vec<(u32, Vec<String
 }
 
 /// Parses Windows `tasklist /FO CSV /NH` lines (`"Discord.exe","4812","Console","1","142,000 K"`)
-/// into `(pid, candidate_app_ids)` with `.exe` stripped and lowercased.
+/// into `(pid, candidate_app_ids)` with `.exe` stripped and lowercased, skipping Session 0
+/// `Services` processes and protected Windows shell/system binaries.
 pub fn parse_tasklist_csv(output: &str, self_pid: u32) -> Vec<(u32, Vec<String>)> {
     let mut out = Vec::new();
     for raw in output.lines() {
@@ -137,17 +166,20 @@ pub fn parse_tasklist_csv(output: &str, self_pid: u32) -> Vec<(u32, Vec<String>)
         if !line.starts_with('"') {
             continue;
         }
-        let rest = &line[1..];
-        let Some((image_raw, after_img)) = rest.split_once("\",\"") else {
+        let cols: Vec<&str> = line.trim_matches('"').split("\",\"").collect();
+        if cols.len() < 4 {
+            continue;
+        }
+        let image_raw = cols[0];
+        let Ok(pid) = cols[1].trim().parse::<u32>() else {
             continue;
         };
-        let Some((pid_raw, _)) = after_img.split_once('"') else {
+        if pid <= 4 || pid == self_pid {
             continue;
-        };
-        let Ok(pid) = pid_raw.trim().parse::<u32>() else {
-            continue;
-        };
-        if pid == self_pid {
+        }
+        let session_name = cols[2].trim();
+        let session_num = cols[3].trim();
+        if session_name.eq_ignore_ascii_case("Services") || session_num == "0" {
             continue;
         }
         let lower = image_raw.trim().to_ascii_lowercase();
@@ -155,13 +187,34 @@ pub fn parse_tasklist_csv(output: &str, self_pid: u32) -> Vec<(u32, Vec<String>)
             continue;
         }
         let stem = lower.strip_suffix(".exe").unwrap_or(&lower).to_string();
-        if !stem.is_empty() {
-            let mut names = vec![stem.clone()];
-            if lower != stem {
-                names.push(lower);
-            }
-            out.push((pid, names));
+        if matches!(
+            stem.as_str(),
+            "" | "dorabora"
+                | "dorabora_daemon"
+                | "dorabora_nmh"
+                | "dorabora_launcher"
+                | "csrss"
+                | "wininit"
+                | "winlogon"
+                | "lsass"
+                | "services"
+                | "smss"
+                | "svchost"
+                | "explorer"
+                | "dwm"
+                | "sihost"
+                | "taskhostw"
+                | "ctfmon"
+                | "conhost"
+                | "msmpeng"
+        ) {
+            continue;
         }
+        let mut names = vec![stem.clone()];
+        if lower != stem {
+            names.push(lower);
+        }
+        out.push((pid, names));
     }
     out
 }
@@ -196,6 +249,11 @@ pub fn collect_pid_names(proc_dir: &Path, out: &mut HashSet<String>) {
         }
     }
     if let Ok(exe_path) = fs::read_link(proc_dir.join("exe")) {
+        // Never match Dorabora's own bundled Chromium binary under `/opt/Dorabora/`.
+        if exe_path.starts_with("/opt/Dorabora") {
+            out.clear();
+            return;
+        }
         if let Some(base) = exe_path.file_name().and_then(|s| s.to_str()) {
             let cleaned = base.trim_end_matches(" (deleted)").to_ascii_lowercase();
             if !cleaned.is_empty() {
@@ -252,6 +310,9 @@ pub fn meter_apps_with_snapshot(
 
 /// Scans running OS processes and credits `elapsed_secs` against running metered apps.
 pub fn meter_running_apps(store: &mut Store, elapsed_secs: i32) -> bool {
+    if elapsed_secs <= 0 || store.metered_apps().is_empty() {
+        return false;
+    }
     let running = running_process_names();
     meter_apps_with_snapshot(store, &running, elapsed_secs)
 }

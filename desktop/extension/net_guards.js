@@ -83,17 +83,26 @@ export function isBlockedSsrfHost(hostname) {
   return false;
 }
 
+const ALLOWED_CLOUD_API_HOSTS = new Set([
+  'europe-west1-dorabora.cloudfunctions.net',
+  'dorabora.web.app',
+  'dorabora.firebaseapp.com',
+  'api.dorabora.app',
+]);
+
 export function isAllowedCloudApiUrl(raw) {
   const trimmed = String(raw ?? '').trim();
   if (!trimmed) return true;
   try {
     const u = new URL(trimmed);
+    const host = u.hostname.toLowerCase();
     return (
       u.protocol === 'https:' &&
-      Boolean(u.hostname) &&
+      Boolean(host) &&
       !u.username &&
       !u.password &&
-      !isBlockedSsrfHost(u.hostname)
+      !isBlockedSsrfHost(host) &&
+      ALLOWED_CLOUD_API_HOSTS.has(host)
     );
   } catch {
     return false;

@@ -133,14 +133,16 @@
     setTimeout(reportSample, 1100);
   });
   window.addEventListener('load', reportSample);
+  let postScrollTimer = null;
+  window.addEventListener('scrollend', () => reportSample(), { passive: true });
   window.addEventListener(
     'scroll',
     (ev) => {
-      const now = Date.now();
-      if (now - lastSampleAt >= 450) {
-        lastSampleAt = now;
+      if (postScrollTimer !== null) clearTimeout(postScrollTimer);
+      postScrollTimer = setTimeout(() => {
+        postScrollTimer = null;
         reportSample();
-      }
+      }, 180);
       // Handle inner SPA scroll containers (document scrolling is already tracked at 120Hz by GeckoSession.ScrollDelegate).
       const target = ev.target;
       if (!(target instanceof HTMLElement)) return;

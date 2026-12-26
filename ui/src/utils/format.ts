@@ -614,6 +614,7 @@ export function hasAnyPendingAction(snap: Snapshot | null): boolean {
   }
   return (
     snap.pending_delay !== null ||
+    snap.pending_uninstall_at != null ||
     Object.keys(snap.pending_unblocks).length > 0 ||
     Object.keys(snap.pending_web_removals).length > 0 ||
     Object.keys(snap.pending_elements).length > 0 ||
@@ -632,6 +633,9 @@ export function hasDuePendingAction(
     return false;
   }
   if (snap.pending_delay !== null && snap.pending_delay[1] <= nowMs) {
+    return true;
+  }
+  if (snap.pending_uninstall_at != null && snap.pending_uninstall_at <= nowMs) {
     return true;
   }
   const maps = [

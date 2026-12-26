@@ -7,21 +7,11 @@
 (() => {
   if (window.top !== window) return;
 
-  const HOST_ID = 'dorabora-m3-floating-nav-host';
-  if (document.getElementById(HOST_ID)) return;
-
-  const fontUrl = chrome.runtime.getURL('ui/fonts/inter_var.ttf');
-
-  const ensureFontFace = () => {
-    if (document.getElementById('dorabora-inter-font')) return;
-    const f = document.createElement('style');
-    f.id = 'dorabora-inter-font';
-    f.textContent = `@font-face { font-family: 'DoraboraInter'; src: url('${fontUrl}') format('truetype'); font-weight: 100 900; font-display: swap; }`;
-    (document.head || document.documentElement)?.appendChild(f);
-  };
+  const GUARD_SYM = Symbol.for('dorabora.m3.nav');
+  if (globalThis[GUARD_SYM]) return;
+  globalThis[GUARD_SYM] = true;
 
   const host = document.createElement('div');
-  host.id = HOST_ID;
   host.style.cssText =
     'all: initial !important; position: fixed !important; bottom: 12px !important; right: 16px !important; z-index: 2147483647 !important; pointer-events: none !important;';
 
@@ -39,7 +29,7 @@
       --primary-tonal: #ffdbd0;
       --on-primary-tonal: #390c00;
       --icon-hover: rgba(20, 44, 32, 0.08);
-      font-family: 'DoraboraInter', system-ui, -apple-system, 'Segoe UI', Roboto, sans-serif;
+      font-family: system-ui, -apple-system, 'Segoe UI', Roboto, sans-serif;
       -webkit-font-smoothing: antialiased;
     }
     :host([data-scheme="dark"]) {
@@ -177,21 +167,23 @@
     host.setAttribute('data-scheme', resolved);
   };
 
+  let cachedScheme = null;
   applyScheme(null);
   chrome.storage.local
     .get('resolvedScheme')
-    .then(({ resolvedScheme }) => applyScheme(resolvedScheme))
+    .then(({ resolvedScheme }) => {
+      cachedScheme = resolvedScheme ?? null;
+      applyScheme(cachedScheme);
+    })
     .catch(() => {});
   chrome.storage.onChanged.addListener((changes, areaName) => {
     if (areaName === 'local' && changes.resolvedScheme) {
-      applyScheme(changes.resolvedScheme.newValue);
+      cachedScheme = changes.resolvedScheme.newValue ?? null;
+      applyScheme(cachedScheme);
     }
   });
   window.matchMedia('(prefers-color-scheme: dark)').addEventListener('change', () => {
-    chrome.storage.local
-      .get('resolvedScheme')
-      .then(({ resolvedScheme }) => applyScheme(resolvedScheme))
-      .catch(() => applyScheme(null));
+    applyScheme(cachedScheme);
   });
 
   // Safari-style scroll-direction visibility: always visible by default and near top,
@@ -270,7 +262,19 @@
     }
   };
 
-  window.addEventListener('scroll', handleScroll, { capture: true, passive: true });
+  let scrollRafPending = false;
+  let lastScrollTarget = null;
+  const onRawScroll = (ev) => {
+    lastScrollTarget = ev.target;
+    if (scrollRafPending) return;
+    scrollRafPending = true;
+    requestAnimationFrame(() => {
+      scrollRafPending = false;
+      handleScroll({ target: lastScrollTarget });
+    });
+  };
+
+  window.addEventListener('scroll', onRawScroll, { capture: true, passive: true });
   window.addEventListener('pageshow', () => {
     downAcc = 0;
     upAcc = 0;
@@ -279,8 +283,7 @@
 
   const mount = () => {
     if (!document.documentElement) return;
-    ensureFontFace();
-    if (!document.getElementById(HOST_ID)) {
+    if (!host.isConnected) {
       document.documentElement.appendChild(host);
     }
   };

@@ -59,7 +59,7 @@ test('normalizeOmniboxInput maps internal pages, domains, and search queries', (
     'https://x.com/explore',
   );
   assert.equal(isNavigableWebUrl('view-source:https://x.com'), true);
-  assert.equal(isNavigableWebUrl('file:///home/user/doc.pdf'), true);
+  assert.equal(isNavigableWebUrl('file:///home/user/doc.pdf'), false);
   assert.equal(hostOf('view-source:https://www.x.com/home'), 'x.com');
   assert.equal(
     normalizeOmniboxInput('localhost:5173/test'),

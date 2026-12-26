@@ -463,12 +463,72 @@ pub fn normalize_windows_app_stem(raw_stem: &str) -> Option<(String, String)> {
     }
     let compact_id: String = lower
         .chars()
-        .filter(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_'))
+        .filter(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.'))
         .collect();
+    let compact_id = compact_id.trim_matches('.').to_string();
     if compact_id.is_empty() || IGNORED_BINARIES.contains(&compact_id.as_str()) {
         return None;
     }
     Some((compact_id, label.to_string()))
+}
+
+/// Extracts a target `.exe` stem from a Windows MS-SHLLINK (`.lnk`) binary shortcut if present,
+/// so Start Menu shortcuts like `"Google Chrome.lnk"` resolve to their real process name (`chrome`).
+pub fn extract_lnk_exe_stem(bytes: &[u8]) -> Option<String> {
+    let mut ascii_candidates = Vec::new();
+    // Scan ASCII strings ending in `.exe` inside MS-SHLLINK LocalBasePath.
+    let mut i = 0;
+    while i < bytes.len() {
+        if bytes[i].is_ascii_graphic() && bytes[i] != b'?' && bytes[i] != b'*' {
+            let start = i;
+            while i < bytes.len()
+                && (bytes[i].is_ascii_graphic() || bytes[i] == b' ')
+                && bytes[i] != b'"'
+            {
+                i += 1;
+            }
+            if i - start >= 5 {
+                if let Ok(seg) = std::str::from_utf8(&bytes[start..i]) {
+                    let lower = seg.trim().to_ascii_lowercase();
+                    if lower.ends_with(".exe") && (lower.contains('\\') || lower.contains('/')) {
+                        if let Some(fname) = lower.rsplit(['\\', '/']).next() {
+                            if let Some(stem) = fname.strip_suffix(".exe") {
+                                if !stem.is_empty() {
+                                    ascii_candidates.push(stem.to_string());
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        } else {
+            i += 1;
+        }
+    }
+    if let Some(last) = ascii_candidates.pop() {
+        return Some(last);
+    }
+    // Fallback: scan UTF-16LE paths ending in `.exe`.
+    if bytes.len() >= 12 {
+        let mut utf16 = Vec::with_capacity(bytes.len() / 2);
+        for &chunk in bytes.as_chunks::<2>().0 {
+            utf16.push(u16::from_le_bytes(chunk));
+        }
+        let decoded = String::from_utf16_lossy(&utf16);
+        for part in decoded.split('\0') {
+            let trimmed = part.trim().to_ascii_lowercase();
+            if trimmed.ends_with(".exe") && (trimmed.contains('\\') || trimmed.contains('/')) {
+                if let Some(fname) = trimmed.rsplit(['\\', '/']).next() {
+                    if let Some(stem) = fname.strip_suffix(".exe") {
+                        if !stem.is_empty() && stem.chars().all(|c| c.is_ascii_graphic()) {
+                            return Some(stem.to_string());
+                        }
+                    }
+                }
+            }
+        }
+    }
+    None
 }
 
 #[cfg(target_os = "macos")]
@@ -494,9 +554,22 @@ fn discover_macos_apps() -> Vec<InstalledApp> {
                 continue;
             };
             let plist_path = path.join("Contents/Info.plist");
-            let parsed = fs::read_to_string(&plist_path)
-                .ok()
-                .and_then(|xml| parse_macos_info_plist(&xml, stem))
+            let plist_xml = fs::read(&plist_path).ok().and_then(|raw| {
+                if raw.starts_with(b"bplist00") {
+                    std::process::Command::new("/usr/bin/plutil")
+                        .args(["-convert", "xml1", "-o", "-"])
+                        .arg(&plist_path)
+                        .output()
+                        .ok()
+                        .filter(|o| o.status.success())
+                        .and_then(|o| String::from_utf8(o.stdout).ok())
+                } else {
+                    String::from_utf8(raw).ok()
+                }
+            });
+            let parsed = plist_xml
+                .as_deref()
+                .and_then(|xml| parse_macos_info_plist(xml, stem))
                 .or_else(|| {
                     let lower = stem.trim().to_ascii_lowercase();
                     (!lower.is_empty() && !IGNORED_BINARIES.contains(&lower.as_str()))
@@ -508,19 +581,12 @@ fn discover_macos_apps() -> Vec<InstalledApp> {
             if by_id.contains_key(&app_id) {
                 continue;
             }
-            let res_dir = path.join("Contents/Resources");
-            let icon_path = fs::read_dir(&res_dir).ok().and_then(|it| {
-                it.flatten()
-                    .map(|e| e.path())
-                    .find(|p| is_supported_icon_file(p))
-                    .and_then(|p| p.to_str().map(String::from))
-            });
             by_id.insert(
                 app_id.clone(),
                 InstalledApp {
                     app_id,
                     label,
-                    icon_path,
+                    icon_path: None,
                 },
             );
         }
@@ -555,9 +621,18 @@ fn discover_windows_apps() -> Vec<InstalledApp> {
             let Some(stem) = path.file_stem().and_then(|s| s.to_str()) else {
                 continue;
             };
-            let Some((app_id, label)) = normalize_windows_app_stem(stem) else {
+            let Some((mut app_id, label)) = normalize_windows_app_stem(stem) else {
                 continue;
             };
+            if ext.as_deref() == Some("lnk") {
+                if let Ok(bytes) = fs::read(&path) {
+                    if let Some(target_stem) = extract_lnk_exe_stem(&bytes) {
+                        if let Some((real_id, _)) = normalize_windows_app_stem(&target_stem) {
+                            app_id = real_id;
+                        }
+                    }
+                }
+            }
             out.entry(app_id.clone()).or_insert(InstalledApp {
                 app_id,
                 label,

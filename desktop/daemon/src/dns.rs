@@ -118,7 +118,22 @@ fn build_servfail(pkt: &[u8]) -> Option<Vec<u8>> {
 
 /// Discovers non-loopback system DNS resolvers so LAN / router / captive-portal networks work
 /// seamlessly without ever looping back into `127.0.0.53` (`systemd-resolved`) or ourselves.
+/// Cached for 30 seconds in memory to avoid reading `/etc/resolv.conf` from disk on every packet.
 fn discover_upstreams(configured_primary: SocketAddr, fallback: SocketAddr) -> Vec<SocketAddr> {
+    use std::sync::OnceLock;
+    use std::time::Instant;
+    type UpstreamCache = RwLock<Option<(Instant, SocketAddr, SocketAddr, Vec<SocketAddr>)>>;
+    static CACHE: OnceLock<UpstreamCache> = OnceLock::new();
+
+    let lock = CACHE.get_or_init(|| RwLock::new(None));
+    if let Ok(guard) = lock.read() {
+        if let Some((ts, p, f, ref addrs)) = *guard {
+            if p == configured_primary && f == fallback && ts.elapsed() < Duration::from_secs(30) {
+                return addrs.clone();
+            }
+        }
+    }
+
     let mut list = Vec::with_capacity(5);
     for path in ["/run/systemd/resolve/resolv.conf", "/etc/resolv.conf"] {
         let Ok(contents) = fs::read_to_string(path) else {
@@ -163,6 +178,9 @@ fn discover_upstreams(configured_primary: SocketAddr, fallback: SocketAddr) -> V
     }
     if !list.contains(&fallback) {
         list.push(fallback);
+    }
+    if let Ok(mut guard) = lock.write() {
+        *guard = Some((Instant::now(), configured_primary, fallback, list.clone()));
     }
     list
 }

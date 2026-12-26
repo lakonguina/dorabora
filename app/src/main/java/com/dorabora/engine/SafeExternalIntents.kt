@@ -3,6 +3,8 @@ package com.dorabora.engine
 import android.content.Context
 import android.content.Intent
 import android.net.Uri
+import com.dorabora.Store
+import com.dorabora.effectiveBlockedApps
 
 /**
  * Security boundary for non-HTTP(S) external navigation schemes (`mailto:`, `tel:`, `intent://`).
@@ -44,9 +46,25 @@ internal object SafeExternalIntents {
             val fallback = parsed.getStringExtra("browser_fallback_url")?.trim().orEmpty()
             parsed.removeExtra("browser_fallback_url")
 
+            // Only allow standard browsing VIEW intents; strip clipData and explicit targets.
+            if (parsed.action != null && parsed.action != Intent.ACTION_VIEW) {
+                return validHttpFallback(fallback)
+            }
+            parsed.action = Intent.ACTION_VIEW
+            parsed.clipData = null
+
             // Forbid self-targeting or explicit component targeting (Intent Redirection defense).
             if (parsed.`package` == context.packageName || parsed.component?.packageName == context.packageName) {
                 return validHttpFallback(fallback)
+            }
+            val store = runCatching { Store.get(context) }.getOrNull()
+            val targetPkg = parsed.`package`
+            if (!targetPkg.isNullOrBlank() && store != null && targetPkg in store.effectiveBlockedApps()) {
+                return Resolution.Blocked
+            }
+            val dataUri = parsed.dataString?.trim()
+            if (!dataUri.isNullOrBlank() && store != null && runCatching { store.core.isUrlBlocked(dataUri) }.getOrDefault(false)) {
+                return Resolution.Blocked
             }
             parsed.addCategory(Intent.CATEGORY_BROWSABLE)
             parsed.component = null

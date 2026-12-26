@@ -50,11 +50,16 @@ test('Cloud API URL and stats query normalizers match dorabora_core::cloud', () 
     isAllowedCloudApiUrl('https://169.254.169.254/computeMetadata/v1/'),
     false,
   );
+  assert.equal(isAllowedCloudApiUrl('https://attacker.example.com/api'), false);
 
   assert.equal(normalizeCloudApiUrl(''), DEFAULT_CLOUD_API_URL);
   assert.equal(
     normalizeCloudApiUrl('https://api.dorabora.app/v1///'),
     'https://api.dorabora.app/v1',
+  );
+  assert.equal(
+    normalizeCloudApiUrl('https://attacker.example.com/v1'),
+    DEFAULT_CLOUD_API_URL,
   );
   assert.equal(
     normalizeCloudApiUrl('http://evil.example.com'),

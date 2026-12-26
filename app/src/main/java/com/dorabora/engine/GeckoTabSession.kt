@@ -120,6 +120,7 @@ internal class GeckoTabSession(
                     message: Any,
                     sender: WebExtension.MessageSender,
                 ): GeckoResult<Any>? {
+                    if (!sender.isTopLevel) return null
                     val obj = message as? JSONObject ?: return null
                     when (obj.optString("type")) {
                         "bottom_color" -> {
@@ -392,12 +393,19 @@ internal class GeckoTabSession(
                 )
             }
 
+            private var lastReportedProgress = 0
+
             override fun onProgressChange(session: GeckoSession, progress: Int) {
+                val clamped = progress.coerceIn(0, 100)
+                if (clamped < 100 && kotlin.math.abs(clamped - lastReportedProgress) < 10) {
+                    return
+                }
+                lastReportedProgress = clamped
                 callbacks.onTabStatePatch(
                     TabStatePatch(
                         tabId = tabId,
-                        progress = progress.coerceIn(0, 100),
-                        loading = progress < 100,
+                        progress = clamped,
+                        loading = clamped < 100,
                     ),
                 )
             }
@@ -1043,7 +1051,8 @@ internal class GeckoTabSession(
     override fun loadUrl(targetUrl: String) {
         if (closed) return
         val clean = targetUrl.trim()
-        if (isNavigableUrl(clean) && host.isUrlBlocked(unwrapViewSource(clean))) {
+        if (!isNavigableUrl(clean)) return
+        if (host.isUrlBlocked(unwrapViewSource(clean))) {
             emitBlocked(clean)
             return
         }

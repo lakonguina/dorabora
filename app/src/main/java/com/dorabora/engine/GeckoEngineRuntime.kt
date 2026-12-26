@@ -134,6 +134,10 @@ class GeckoBrowserEngine private constructor(context: Context) : BrowserEngine {
     private fun installBuiltInCosmeticsExtension() {
         val messageDelegate = object : WebExtension.MessageDelegate {
             override fun onConnect(port: WebExtension.Port) {
+                if (port.sender.environmentType != WebExtension.MessageSender.ENV_TYPE_EXTENSION) {
+                    port.disconnect()
+                    return
+                }
                 backgroundPorts.add(port)
                 port.setDelegate(
                     object : WebExtension.PortDelegate {

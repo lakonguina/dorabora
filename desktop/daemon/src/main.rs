@@ -124,7 +124,15 @@ fn is_pid_alive(ppid: u32) -> bool {
         let _ = &collect_running_pids;
         PathBuf::from(format!("/proc/{ppid}")).exists()
     }
-    #[cfg(not(target_os = "linux"))]
+    #[cfg(all(unix, not(target_os = "linux")))]
+    {
+        let _ = &collect_running_pids;
+        std::process::Command::new("/bin/kill")
+            .args(["-0", &ppid.to_string()])
+            .status()
+            .is_ok_and(|s| s.success())
+    }
+    #[cfg(not(unix))]
     {
         collect_running_pids().iter().any(|(pid, _)| *pid == ppid)
     }
@@ -149,6 +157,7 @@ fn main() -> std::io::Result<()> {
         opts.release = Some(format!("dorabora-daemon@{}", env!("CARGO_PKG_VERSION")).into());
         opts.environment = Some(if dev_sandbox { "dev" } else { "production" }.into());
         opts.attach_stacktrace = true;
+        opts.send_default_pii = false;
         sentry::init((dsn, opts))
     });
     let state_path = default_state_path();
@@ -204,8 +213,23 @@ fn main() -> std::io::Result<()> {
             .with_dev_sandbox(dev_sandbox),
     ));
 
-    let _proxy_guard = env::var("DORABORA_PROXY_LISTEN")
-        .ok()
+    // Default browser exempt proxy to `127.0.0.1:0` whenever `!dry_run` across Linux, macOS,
+    // and Windows so feed-filtered or scheduled domains sinkholed in `hosts` continue working
+    // inside Dorabora's embedded Chromium browser.
+    let proxy_listen_raw = env::var("DORABORA_PROXY_LISTEN").ok().or_else(|| {
+        if !dry_run {
+            Some("127.0.0.1:0".to_string())
+        } else {
+            None
+        }
+    });
+    let _proxy_guard = proxy_listen_raw
+        .filter(|s| {
+            !matches!(
+                s.trim().to_ascii_lowercase().as_str(),
+                "" | "0" | "off" | "false"
+            )
+        })
         .and_then(|s| s.parse::<SocketAddr>().ok())
         .and_then(|addr| match start_browser_proxy(addr, Arc::clone(&state)) {
             Ok(handle) => {
@@ -316,23 +340,29 @@ fn main() -> std::io::Result<()> {
     thread::spawn(move || {
         let mut bg_tick: u64 = 0;
         loop {
-            thread::sleep(Duration::from_secs(1));
+            thread::sleep(Duration::from_secs(5));
             bg_tick = bg_tick.wrapping_add(1);
-            let cached_locked = if bg_tick == 1 || bg_tick.is_multiple_of(10) {
+            let should_probe = bg_telemetry_state
+                .lock()
+                .ok()
+                .is_some_and(|guard| guard.should_poll_background_telemetry());
+            if !should_probe {
+                continue;
+            }
+            let cached_locked = if bg_tick == 1 || bg_tick.is_multiple_of(2) {
                 dorabora_daemon::context::probe_session_locked()
             } else {
                 None
             };
-            let native_app = if bg_tick.is_multiple_of(5) {
-                dorabora_daemon::context::probe_native_foreground_app()
-            } else {
-                None
-            };
+            let native_app = dorabora_daemon::context::probe_native_foreground_app();
             if let Ok(mut guard) = bg_telemetry_state.lock() {
                 guard.poll_background_telemetry(cached_locked, native_app);
             }
         }
     });
+
+    let active_ipc_clients = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    const MAX_IPC_CLIENTS: usize = 64;
 
     #[cfg(unix)]
     {
@@ -346,9 +376,16 @@ fn main() -> std::io::Result<()> {
         for stream in listener.incoming() {
             match stream {
                 Ok(stream) => {
+                    let cur = active_ipc_clients.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                    if cur >= MAX_IPC_CLIENTS {
+                        active_ipc_clients.fetch_sub(1, std::sync::atomic::Ordering::SeqCst);
+                        continue;
+                    }
+                    let counter = Arc::clone(&active_ipc_clients);
                     let conn_state = Arc::clone(&state);
                     thread::spawn(move || {
                         let _ = handle_connection(stream, conn_state);
+                        counter.fetch_sub(1, std::sync::atomic::Ordering::SeqCst);
                     });
                 }
                 Err(e) => eprintln!("accept error: {e}"),
@@ -372,9 +409,16 @@ fn main() -> std::io::Result<()> {
         for stream in listener.incoming() {
             match stream {
                 Ok(stream) => {
+                    let cur = active_ipc_clients.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                    if cur >= MAX_IPC_CLIENTS {
+                        active_ipc_clients.fetch_sub(1, std::sync::atomic::Ordering::SeqCst);
+                        continue;
+                    }
+                    let counter = Arc::clone(&active_ipc_clients);
                     let conn_state = Arc::clone(&state);
                     thread::spawn(move || {
                         let _ = handle_tcp_connection(stream, conn_state);
+                        counter.fetch_sub(1, std::sync::atomic::Ordering::SeqCst);
                     });
                 }
                 Err(e) => eprintln!("accept error: {e}"),

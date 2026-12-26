@@ -67,7 +67,7 @@ fn patch_ntp_preferences(prefs_path: &Path) {
     }
 }
 
-fn ensure_windows_daemon_running(here: &Path) {
+fn ensure_windows_daemon_running(here: &Path, profile_dir: &Path) {
     #[cfg(windows)]
     {
         if let Ok(addr) = DEFAULT_WINDOWS_IPC_ADDR.parse::<SocketAddr>() {
@@ -77,9 +77,15 @@ fn ensure_windows_daemon_running(here: &Path) {
         }
         let daemon_exe = here.join("dorabora_daemon.exe");
         if daemon_exe.is_file() {
+            // Portable .zip / non-service fallback: store state inside the user's LOCALAPPDATA
+            // directory (since C:\ProgramData\Dorabora is locked to SYSTEM/Administrators).
+            let user_state_dir = profile_dir.parent().unwrap_or(profile_dir);
+            let _ = fs::create_dir_all(user_state_dir);
             let mut cmd = Command::new(&daemon_exe);
             let _ = hide_console_window(&mut cmd)
                 .env("DORABORA_DRY_RUN", "0")
+                .env("DORABORA_STATE_PATH", user_state_dir.join("state.json"))
+                .env("DORABORA_PROXY_LISTEN", "127.0.0.1:0")
                 .stdin(Stdio::null())
                 .stdout(Stdio::null())
                 .stderr(Stdio::null())
@@ -90,6 +96,7 @@ fn ensure_windows_daemon_running(here: &Path) {
     {
         let _ = (
             here,
+            profile_dir,
             DEFAULT_WINDOWS_IPC_ADDR,
             Duration::from_millis(1),
             SocketAddr::from(([127, 0, 0, 1], 0)),
@@ -135,12 +142,31 @@ fn main() {
             ]
         });
         if let Ok(bytes) = serde_json::to_vec_pretty(&manifest) {
-            let _ = fs::write(nmh_dir.join("com.dorabora.daemon.json"), bytes);
+            let manifest_path = nmh_dir.join("com.dorabora.daemon.json");
+            let _ = fs::write(&manifest_path, bytes);
+            #[cfg(windows)]
+            {
+                // Chromium on Windows looks up Native Messaging Hosts exclusively in the Registry
+                // (`HKCU` then `HKLM`), so register `HKCU` automatically for portable `.zip` builds too.
+                let manifest_str = manifest_path.to_string_lossy().to_string();
+                for key in [
+                    r"HKCU\Software\Chromium\NativeMessagingHosts\com.dorabora.daemon",
+                    r"HKCU\Software\Google\Chrome\NativeMessagingHosts\com.dorabora.daemon",
+                ] {
+                    let mut reg = Command::new("reg.exe");
+                    let _ = hide_console_window(&mut reg)
+                        .args(["add", key, "/ve", "/t", "REG_SZ", "/d", &manifest_str, "/f"])
+                        .stdin(Stdio::null())
+                        .stdout(Stdio::null())
+                        .stderr(Stdio::null())
+                        .status();
+                }
+            }
         }
     }
 
     patch_ntp_preferences(&default_dir.join("Preferences"));
-    ensure_windows_daemon_running(here);
+    ensure_windows_daemon_running(here, &profile_dir);
 
     let load_ext = format!(
         "{},{}",

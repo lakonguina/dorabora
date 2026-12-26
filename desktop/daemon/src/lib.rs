@@ -161,6 +161,12 @@ impl DaemonState {
         }
     }
 
+    /// True only when opt-in Cloud telemetry is active and no browser client has sampled recently.
+    pub fn should_poll_background_telemetry(&self) -> bool {
+        self.telemetry.config().enabled
+            && time::now_ms() - self.last_client_sample_ms >= BG_TELEMETRY_CLIENT_STALE_MS
+    }
+
     /// Samples strictly the foreground active desktop application when the browser is closed.
     pub fn poll_background_telemetry(
         &mut self,
@@ -193,7 +199,7 @@ impl DaemonState {
 
         let focus_changed = focus_mtime_ms > 0 && focus_mtime_ms != self.last_focus_mtime_ms;
         let steady_due = now_ms - self.last_bg_sample_ms >= BG_TELEMETRY_STEADY_INTERVAL_MS;
-        if !lock_changed && !focus_changed && !steady_due && native_active_app.is_none() {
+        if !lock_changed && !focus_changed && !steady_due {
             return;
         }
         self.last_focus_mtime_ms = focus_mtime_ms;
@@ -237,17 +243,21 @@ impl DaemonState {
         match req {
             Request::Daemon(ctrl) => self.handle_daemon_control(ctrl),
             Request::Core(core_req) => {
-                let is_tick = matches!(core_req, CoreRpcRequest::TickUsage { .. });
+                let defer_disk_flush = matches!(
+                    core_req,
+                    CoreRpcRequest::TickUsage { .. }
+                        | CoreRpcRequest::AddHistory { .. }
+                        | CoreRpcRequest::SaveTabs { .. }
+                );
                 let outcome = self.store.handle_rpc(core_req);
                 if outcome.policy_changed {
                     let plan = self.store.reconcile();
                     let _ = self.enforcer.apply(&plan);
                 }
-                // Pure 1-second quota ticks are persisted by the daemon's 15s background
-                // loop unless a quota boundary just tripped (`policy_changed`), avoiding
-                // synchronous multi-MB JSON disk writes every second during media playback.
+                // High-frequency non-policy browser events (`TickUsage`, `AddHistory`, `SaveTabs`)
+                // coalesce onto the daemon's 15s background flush unless a policy boundary tripped.
                 if outcome.mutated {
-                    if !is_tick || outcome.policy_changed {
+                    if !defer_disk_flush || outcome.policy_changed {
                         self.usage_dirty = false;
                         if let Err(e) = self.store.save_to_file(&self.state_path) {
                             return Response::Core(CoreRpcResponse::Error {
@@ -466,6 +476,10 @@ pub fn handle_stream_connection<R: Read, W: Write>(
             .take(MAX_IPC_LINE_BYTES)
             .read_line(&mut line)?;
         if n == 0 {
+            break;
+        }
+        // Abort oversized single-line frames (> 1 MiB without newline) instead of desynchronizing.
+        if !line.ends_with('\n') && (n as u64) >= MAX_IPC_LINE_BYTES {
             break;
         }
         let trimmed = line.trim();

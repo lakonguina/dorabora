@@ -8,9 +8,10 @@ ICONS_SRC_DIR="${ROOT_DIR}/desktop/chromium/icons"
 echo "==> Building shared Lit Material 3 UI..."
 "${ROOT_DIR}/scripts/build-ui.sh"
 
-echo "==> Syncing UI bundle into desktop/extension/ui..."
+echo "==> Syncing UI bundle into desktop/extension/ui (stripping source maps from CRX)..."
 rm -rf "${EXT_DIR}/ui"
 cp -r "${ROOT_DIR}/ui/dist" "${EXT_DIR}/ui"
+rm -f "${EXT_DIR}/ui/assets/"*.map
 # Dedicated New Tab entry point so Chromium's extension-NTP matcher never matches
 # Blocking / Activity / Account (`ui/index.html#blocking`).
 cp "${EXT_DIR}/ui/index.html" "${EXT_DIR}/ui/newtab.html"

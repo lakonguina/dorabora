@@ -71,11 +71,19 @@ try {
   Copy-Item -Force (Join-Path $RootDir 'desktop\chromium\icons\dorabora.ico') (Join-Path $StageDir 'dorabora.ico')
 
   @'
-$ErrorActionPreference = 'SilentlyContinue'
+$ErrorActionPreference = 'Stop'
 $Here = Split-Path -Parent $MyInvocation.MyCommand.Path
 $DataDir = Join-Path $env:ProgramData 'Dorabora'
 New-Item -ItemType Directory -Force -Path $DataDir | Out-Null
+# Lock C:\ProgramData\Dorabora strictly to NT AUTHORITY\SYSTEM and BUILTIN\Administrators
+icacls.exe $DataDir /inheritance:r /grant "*S-1-5-18:(OI)(CI)F" "*S-1-5-32-544:(OI)(CI)F" | Out-Null
 
+# Clear any stale uninstall_authorized flag from a prior install
+$FlagFile = Join-Path $DataDir 'uninstall_authorized'
+if (Test-Path $FlagFile) { Remove-Item -Force $FlagFile -ErrorAction SilentlyContinue }
+
+$ManifestPath = Join-Path $Here 'com.dorabora.daemon.json'
+if (Test-Path $ManifestPath) { attrib.exe -R $ManifestPath | Out-Null }
 $NmhPath = (Join-Path $Here 'dorabora_nmh.exe').Replace('\', '\\')
 $Manifest = @"
 {
@@ -88,27 +96,57 @@ $Manifest = @"
   ]
 }
 "@
-[System.IO.File]::WriteAllText((Join-Path $Here 'com.dorabora.daemon.json'), $Manifest, [System.Text.UTF8Encoding]::new($false))
+[System.IO.File]::WriteAllText($ManifestPath, $Manifest, [System.Text.UTF8Encoding]::new($false))
+
+foreach ($RegKey in @(
+  'HKLM\SOFTWARE\Chromium\NativeMessagingHosts\com.dorabora.daemon',
+  'HKLM\SOFTWARE\Google\Chrome\NativeMessagingHosts\com.dorabora.daemon'
+)) {
+  reg.exe add $RegKey /ve /t REG_SZ /d $ManifestPath /f | Out-Null
+}
 
 $Runner = Join-Path $Here 'run-daemon.cmd'
-$CmdBody = "@echo off`r`nset DORABORA_DRY_RUN=0`r`nset DORABORA_STATE_PATH=%ProgramData%\Dorabora\state.json`r`nset DORABORA_HOSTS_PATH=%SystemRoot%\System32\drivers\etc\hosts`r`n`"$Here\dorabora_daemon.exe`"`r`n"
-[System.IO.File]::WriteAllText($Runner, $CmdBody, [System.Text.Encoding]::ASCII)
+if (Test-Path $Runner) { attrib.exe -R $Runner | Out-Null }
+$CmdBody = "@echo off`r`nset DORABORA_DRY_RUN=0`r`nset DORABORA_PROXY_LISTEN=127.0.0.1:0`r`nset DORABORA_STATE_PATH=%ProgramData%\Dorabora\state.json`r`nset DORABORA_HOSTS_PATH=%SystemRoot%\System32\drivers\etc\hosts`r`n`"$Here\dorabora_daemon.exe`"`r`n"
+[System.IO.File]::WriteAllText($Runner, $CmdBody, [System.Text.UTF8Encoding]::new($false))
 
-schtasks.exe /Create /TN "DoraboraDaemon" /TR "`"$Runner`"" /SC ONSTART /RU SYSTEM /RL HIGHEST /F | Out-Null
-schtasks.exe /Create /TN "DoraboraWatchdog" /TR "cmd.exe /C tasklist /FI `"IMAGENAME eq dorabora_daemon.exe`" | find /I `"dorabora_daemon.exe`" >nul || schtasks /Run /TN DoraboraDaemon" /SC MINUTE /MO 1 /RU SYSTEM /RL HIGHEST /F | Out-Null
-schtasks.exe /Run /TN "DoraboraDaemon" | Out-Null
+$Principal = New-ScheduledTaskPrincipal -UserId 'SYSTEM' -LogonType ServiceAccount -RunLevel Highest
+$Settings = New-ScheduledTaskSettingsSet `
+  -AllowStartIfOnBatteries `
+  -DontStopIfGoingOnBatteries `
+  -ExecutionTimeLimit ([TimeSpan]::Zero) `
+  -MultipleInstances IgnoreNew `
+  -RestartCount 999 `
+  -RestartInterval (New-TimeSpan -Minutes 1)
+
+$DaemonAction = New-ScheduledTaskAction -Execute 'cmd.exe' -Argument "/C `"$Runner`"" -WorkingDirectory $Here
+$DaemonTrigger = New-ScheduledTaskTrigger -AtStartup
+Register-ScheduledTask -TaskName 'DoraboraDaemon' -Action $DaemonAction -Trigger $DaemonTrigger -Principal $Principal -Settings $Settings -Force | Out-Null
+
+$WatchAction = New-ScheduledTaskAction -Execute 'powershell.exe' -Argument '-NoProfile -WindowStyle Hidden -Command "if (-not (Get-Process -Name dorabora_daemon -ErrorAction SilentlyContinue)) { Start-ScheduledTask -TaskName DoraboraDaemon }"'
+$WatchTrigger = New-ScheduledTaskTrigger -Once -At (Get-Date) -RepetitionInterval (New-TimeSpan -Minutes 1) -RepetitionDuration (New-TimeSpan -Days 3650)
+Register-ScheduledTask -TaskName 'DoraboraWatchdog' -Action $WatchAction -Trigger $WatchTrigger -Principal $Principal -Settings $Settings -Force | Out-Null
+
+Start-ScheduledTask -TaskName 'DoraboraDaemon'
 '@ | Set-Content -Path (Join-Path $StageDir 'install-service.ps1') -Encoding UTF8
 
   @'
 $ErrorActionPreference = 'SilentlyContinue'
 $Here = Split-Path -Parent $MyInvocation.MyCommand.Path
+Unregister-ScheduledTask -TaskName 'DoraboraWatchdog' -Confirm:$false
+Stop-ScheduledTask -TaskName 'DoraboraDaemon'
+Unregister-ScheduledTask -TaskName 'DoraboraDaemon' -Confirm:$false
+taskkill.exe /IM dorabora_daemon.exe /F | Out-Null
 attrib.exe -R (Join-Path $Here 'dorabora_daemon.exe') | Out-Null
 attrib.exe -R (Join-Path $Here 'dorabora_nmh.exe') | Out-Null
 attrib.exe -R (Join-Path $Here 'com.dorabora.daemon.json') | Out-Null
-schtasks.exe /Delete /TN "DoraboraWatchdog" /F | Out-Null
-schtasks.exe /End /TN "DoraboraDaemon" | Out-Null
-schtasks.exe /Delete /TN "DoraboraDaemon" /F | Out-Null
-taskkill.exe /IM dorabora_daemon.exe /F | Out-Null
+attrib.exe -R (Join-Path $Here 'run-daemon.cmd') | Out-Null
+foreach ($RegKey in @(
+  'HKLM\SOFTWARE\Chromium\NativeMessagingHosts\com.dorabora.daemon',
+  'HKLM\SOFTWARE\Google\Chrome\NativeMessagingHosts\com.dorabora.daemon'
+)) {
+  reg.exe delete $RegKey /f | Out-Null
+}
 $Hosts = Join-Path $env:SystemRoot 'System32\drivers\etc\hosts'
 if (Test-Path $Hosts) {
   attrib.exe -R $Hosts | Out-Null
@@ -122,6 +160,10 @@ if (Test-Path $Hosts) {
   }
   [System.IO.File]::WriteAllLines($Hosts, $Out)
   ipconfig.exe /flushdns | Out-Null
+}
+$DataDir = Join-Path $env:ProgramData 'Dorabora'
+if (Test-Path $DataDir) {
+  Remove-Item -Recurse -Force $DataDir -ErrorAction SilentlyContinue
 }
 '@ | Set-Content -Path (Join-Path $StageDir 'uninstall-service.ps1') -Encoding UTF8
 

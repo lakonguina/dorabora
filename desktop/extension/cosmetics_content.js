@@ -83,21 +83,29 @@
   const extApi = globalThis.browser ?? globalThis.chrome;
   if (!extApi?.storage?.local) return;
 
+  let currentElements = [];
+  let currentRemote = false;
+
   extApi.storage.local
     .get(['enabledElements', 'remoteCosmetics'])
     .then(({ enabledElements, remoteCosmetics }) => {
-      applyState(enabledElements, Boolean(remoteCosmetics));
+      currentElements = Array.isArray(enabledElements) ? enabledElements : [];
+      currentRemote = Boolean(remoteCosmetics);
+      applyState(currentElements, currentRemote);
     })
     .catch(() => {});
 
   extApi.storage.onChanged.addListener((changes, areaName) => {
     if (areaName !== 'local') return;
     if (!changes.enabledElements && !changes.remoteCosmetics) return;
-    extApi.storage.local
-      .get(['enabledElements', 'remoteCosmetics'])
-      .then(({ enabledElements, remoteCosmetics }) => {
-        applyState(enabledElements, Boolean(remoteCosmetics));
-      })
-      .catch(() => {});
+    if (changes.enabledElements) {
+      currentElements = Array.isArray(changes.enabledElements.newValue)
+        ? changes.enabledElements.newValue
+        : [];
+    }
+    if (changes.remoteCosmetics) {
+      currentRemote = Boolean(changes.remoteCosmetics.newValue);
+    }
+    applyState(currentElements, currentRemote);
   });
 })();

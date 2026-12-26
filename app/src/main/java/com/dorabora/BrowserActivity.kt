@@ -396,12 +396,18 @@ class BrowserActivity : ComponentActivity() {
         super.onPause()
     }
 
+    private var lastStopSyncMs = 0L
+
     override fun onStop() {
         super.onStop()
         isActivityForeground = false
         activeNativeTabId?.let { tabs[it]?.setActive(false) }
         FirebaseCloud.recordSample(applicationContext, false, null)
-        FirebaseCloud.syncNowAsync(applicationContext)
+        val now = System.currentTimeMillis()
+        if (now - lastStopSyncMs >= 120_000L) {
+            lastStopSyncMs = now
+            FirebaseCloud.syncNowAsync(applicationContext)
+        }
     }
 
     internal fun emitUiEvent(eventName: String, payload: JSONObject) {

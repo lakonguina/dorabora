@@ -54,11 +54,32 @@ pub fn read_focus_bridge_file(path: &Path) -> Option<AppSample> {
 }
 
 fn read_focus_bridge_file_bounded(path: &Path) -> Option<AppSample> {
-    let meta = fs::symlink_metadata(path).ok()?;
+    #[cfg(unix)]
+    let file = {
+        use std::os::unix::fs::OpenOptionsExt;
+        // O_NOFOLLOW | O_NONBLOCK prevents TOCTOU symlink swaps and blocking FIFO traps.
+        #[cfg(target_os = "macos")]
+        const NOFOLLOW_NONBLOCK: i32 = 0x0100 | 0x0004;
+        #[cfg(not(target_os = "macos"))]
+        const NOFOLLOW_NONBLOCK: i32 = 0o400000 | 0o4000;
+        fs::OpenOptions::new()
+            .read(true)
+            .custom_flags(NOFOLLOW_NONBLOCK)
+            .open(path)
+            .ok()?
+    };
+    #[cfg(not(unix))]
+    let file = {
+        let meta = fs::symlink_metadata(path).ok()?;
+        if !meta.file_type().is_file() {
+            return None;
+        }
+        fs::File::open(path).ok()?
+    };
+    let meta = file.metadata().ok()?;
     if !meta.file_type().is_file() || meta.len() > MAX_FOCUS_FILE_BYTES {
         return None;
     }
-    let file = fs::File::open(path).ok()?;
     let mut raw = String::new();
     file.take(MAX_FOCUS_FILE_BYTES)
         .read_to_string(&mut raw)
@@ -162,7 +183,19 @@ pub fn probe_session_locked() -> Option<bool> {
         }
         Some(any_active && all_locked)
     }
-    #[cfg(not(target_os = "linux"))]
+    #[cfg(target_os = "macos")]
+    {
+        let out =
+            run_command_with_timeout("/usr/sbin/ioreg", &["-n", "Root", "-d1", "-a"], CMD_TIMEOUT)?;
+        let locked = out.contains("<key>CGSSessionScreenIsLocked</key>")
+            && out
+                .split("<key>CGSSessionScreenIsLocked</key>")
+                .nth(1)
+                .and_then(|tail| tail.lines().nth(1))
+                .is_some_and(|line| line.contains("<true/>"));
+        Some(locked)
+    }
+    #[cfg(not(any(target_os = "linux", target_os = "macos")))]
     {
         let _ = CMD_TIMEOUT;
         let _ = run_command_with_timeout;
@@ -175,18 +208,22 @@ pub fn probe_session_locked() -> Option<bool> {
 pub fn probe_native_foreground_app() -> Option<AppSample> {
     #[cfg(target_os = "macos")]
     {
-        let out = run_command_with_timeout(
-            "/usr/bin/osascript",
-            &[
-                "-e",
-                "tell application \"System Events\" to get name of first application process whose frontmost is true",
-            ],
-            CMD_TIMEOUT,
-        )?;
-        let label = out.trim();
-        if label.is_empty() {
+        // Use lsappinfo instead of osascript so a root LaunchDaemon never triggers TCC Automation prompts.
+        let front = run_command_with_timeout("/usr/bin/lsappinfo", &["front"], CMD_TIMEOUT)?;
+        let asn = front.trim();
+        if asn.is_empty() || asn == "NULL" {
             return None;
         }
+        let info = run_command_with_timeout(
+            "/usr/bin/lsappinfo",
+            &["info", "-only", "name", asn],
+            CMD_TIMEOUT,
+        )?;
+        let label = info
+            .split('"')
+            .nth(3)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())?;
         Some(AppSample {
             app_id: label.to_ascii_lowercase(),
             app_label: Some(label.to_string()),

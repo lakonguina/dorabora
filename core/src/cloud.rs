@@ -56,8 +56,9 @@ fn is_private_or_loopback_ip(ip: IpAddr) -> bool {
     }
 }
 
-/// Validates a custom or default Cloud API base URL (`""` means use default;
-/// non-empty URLs must use `https://` with a public non-SSRF host).
+/// Validates a Cloud API base URL (`""` means use default; non-empty URLs must
+/// use `https://` and match an official Dorabora Cloud API host so Bearer ID
+/// tokens can never be redirected to an untrusted third-party origin).
 pub fn is_allowed_cloud_api_url(raw: &str) -> bool {
     let trimmed = raw.trim();
     if trimmed.is_empty() {
@@ -74,8 +75,17 @@ pub fn is_allowed_cloud_api_url(raw: &str) -> bool {
         bracketed.split(']').next().unwrap_or("")
     } else {
         authority.split(':').next().unwrap_or("")
-    };
-    !host.is_empty() && !is_blocked_ssrf_host(host)
+    }
+    .to_ascii_lowercase();
+    !host.is_empty()
+        && !is_blocked_ssrf_host(&host)
+        && matches!(
+            host.as_str(),
+            "europe-west1-dorabora.cloudfunctions.net"
+                | "dorabora.web.app"
+                | "dorabora.firebaseapp.com"
+                | "api.dorabora.app"
+        )
 }
 
 /// Normalizes a Cloud API base URL, falling back to [`DEFAULT_CLOUD_API_URL`]
@@ -136,7 +146,12 @@ mod tests {
         ));
         assert!(!is_allowed_cloud_api_url("https://127.0.0.1:8080/api"));
         assert!(!is_allowed_cloud_api_url("https://169.254.169.254/latest"));
+        assert!(!is_allowed_cloud_api_url("https://evil.example.com/api"));
         assert_eq!(normalize_cloud_api_url(""), DEFAULT_CLOUD_API_URL);
+        assert_eq!(
+            normalize_cloud_api_url("https://evil.example.com/api"),
+            DEFAULT_CLOUD_API_URL
+        );
         assert_eq!(
             normalize_cloud_api_url("https://api.dorabora.app/v1///"),
             "https://api.dorabora.app/v1"

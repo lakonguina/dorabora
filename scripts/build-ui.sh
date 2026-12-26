@@ -23,10 +23,11 @@ main() {
   echo "==> Building @dorabora/ui production bundle..."
   pnpm --dir "${root_dir}/ui" run build
 
-  echo "==> Syncing bundle to app/src/main/assets/ui..."
+  echo "==> Syncing bundle to app/src/main/assets/ui (stripping 2 MB source maps from APK)..."
   rm -rf "${root_dir}/app/src/main/assets/ui"
   mkdir -p "${root_dir}/app/src/main/assets"
   cp -r "${root_dir}/ui/dist" "${root_dir}/app/src/main/assets/ui"
+  rm -f "${root_dir}/app/src/main/assets/ui/assets/"*.map
 
   echo "==> Syncing shared PC/Android WebExtension cosmetics..."
   python3 "${root_dir}/scripts/compile-cosmetics.py"

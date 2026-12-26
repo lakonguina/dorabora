@@ -46,9 +46,54 @@ export async function syncDaemonProxyConfig() {
   }
 }
 
+const REMOTE_COSMETICS_URL =
+  'https://raw.githubusercontent.com/lakonguina/dorabora/main/cosmetics.json';
+const REMOTE_COSMETICS_TTL_MS = 24 * 3_600_000;
+
+let lastAppliedWebKey = null;
+let lastAppliedCosmeticsKey = null;
+let lastKnownHasQuotas = true;
+let lastKnownHasPending = true;
+let lastQueuedCount = null;
+let lastRemoteFetchMs = 0;
+const recentUrlChecks = new Map();
+
+async function maybeRefreshRemoteCosmetics(enabled) {
+  if (!enabled) return;
+  const now = Date.now();
+  if (now - lastRemoteFetchMs < REMOTE_COSMETICS_TTL_MS) return;
+  lastRemoteFetchMs = now;
+  try {
+    const res = await fetch(REMOTE_COSMETICS_URL, {
+      cache: 'no-cache',
+      signal: AbortSignal.timeout(8_000),
+    });
+    if (!res.ok) return;
+    const parsed = await res.json();
+    const rawRules = Array.isArray(parsed?.rules) ? parsed.rules : [];
+    const safeRules = rawRules
+      .filter((r) => r && typeof r.host === 'string' && r.host.length <= 255)
+      .slice(0, 500)
+      .map((r) => ({
+        host: r.host.trim().toLowerCase(),
+        ...(typeof r.path === 'string' ? { path: r.path.slice(0, 256) } : {}),
+        ...(typeof r.css === 'string' ? { css: r.css.slice(0, 16384) } : {}),
+        ...(Array.isArray(r.selectors)
+          ? {
+              selectors: r.selectors
+                .filter((s) => typeof s === 'string' && s.length <= 512)
+                .slice(0, 100),
+            }
+          : {}),
+      }));
+    await chrome.storage.local.set({ remoteCosmeticsRules: safeRules });
+  } catch {}
+}
+
 /**
- * Syncs `blocked_web`, `enabled_elements`, and `remote_cosmetics` from
- * `dorabora_core` Snapshot into `chrome.declarativeNetRequest` and storage.
+ * Syncs `blocked_web`, `enabled_elements`, and `remote_cosmetics_enabled` from
+ * `dorabora_core` Snapshot into `chrome.declarativeNetRequest` and storage,
+ * skipping LevelDB writes and DNR re-indexing when rules have not changed.
  */
 export async function applySnapshotState(snapshot) {
   if (!snapshot || typeof snapshot !== 'object') return;
@@ -63,14 +108,39 @@ export async function applySnapshotState(snapshot) {
     : Array.isArray(snapshot.blocked_web)
       ? snapshot.blocked_web
       : [];
+  const remoteCosmetics = Boolean(
+    snapshot.remote_cosmetics_enabled ?? snapshot.remote_cosmetics,
+  );
 
-  await chrome.storage.local.set({
-    enabledElements: activeElements,
-    remoteCosmetics: Boolean(snapshot.remote_cosmetics),
-    lastSnapshotAtMs: Date.now(),
-  });
+  lastKnownHasQuotas = Boolean(
+    snapshot.quotas && Object.keys(snapshot.quotas).length > 0,
+  );
+  lastKnownHasPending = Boolean(
+    snapshot.pending_delay !== null ||
+      snapshot.pending_uninstall_at != null ||
+      (snapshot.pending_unblocks && Object.keys(snapshot.pending_unblocks).length > 0) ||
+      (snapshot.pending_web_removals && Object.keys(snapshot.pending_web_removals).length > 0) ||
+      (snapshot.pending_elements && Object.keys(snapshot.pending_elements).length > 0) ||
+      (snapshot.pending_list_removals && Object.keys(snapshot.pending_list_removals).length > 0) ||
+      (snapshot.pending_list_delays && Object.keys(snapshot.pending_list_delays).length > 0) ||
+      (snapshot.pending_schedules && Object.keys(snapshot.pending_schedules).length > 0) ||
+      (snapshot.windows && Object.keys(snapshot.windows).length > 0),
+  );
 
-  if (Array.isArray(activeBlockedWeb)) {
+  const cosmeticsKey = JSON.stringify([activeElements, remoteCosmetics]);
+  if (cosmeticsKey !== lastAppliedCosmeticsKey) {
+    lastAppliedCosmeticsKey = cosmeticsKey;
+    await chrome.storage.local.set({
+      enabledElements: activeElements,
+      remoteCosmetics,
+    });
+  }
+
+  void maybeRefreshRemoteCosmetics(remoteCosmetics);
+
+  const webKey = JSON.stringify(activeBlockedWeb);
+  if (webKey !== lastAppliedWebKey) {
+    lastAppliedWebKey = webKey;
     const existing = await chrome.declarativeNetRequest.getDynamicRules();
     const removeRuleIds = existing.map((r) => r.id);
     const addRules = buildDnrRulesFromPatterns(activeBlockedWeb, blockedPageUrl);
@@ -82,7 +152,10 @@ export async function applySnapshotState(snapshot) {
   }
 }
 
-export async function syncAllFromDaemon() {
+export async function syncAllFromDaemon(force = true) {
+  if (!force && !lastKnownHasPending && !lastKnownHasQuotas && lastAppliedWebKey !== null) {
+    return;
+  }
   await syncDaemonProxyConfig();
   const snapResp = await sendDaemonRpc({ op: 'get_snapshot' });
   if (snapResp?.status === 'snapshot' && snapResp.snapshot) {
@@ -91,8 +164,9 @@ export async function syncAllFromDaemon() {
 }
 
 /**
- * Authoritative URL check against `dorabora_core` (covers 80,000+ imported
- * blocklists, allowed-hours schedules, exhausted daily quotas, and path rules).
+ * Authoritative URL check against `dorabora_core` (covers 600,000+ imported
+ * blocklists, allowed-hours schedules, exhausted daily quotas, and path rules),
+ * deduplicating paired `onBeforeNavigate` + `tabs.onUpdated` events within 500ms.
  */
 export async function enforceTabUrlCheck(tabId, rawUrl) {
   if (
@@ -101,6 +175,13 @@ export async function enforceTabUrlCheck(tabId, rawUrl) {
   ) {
     return;
   }
+  const now = Date.now();
+  const dedupKey = `${tabId}|${rawUrl}`;
+  const prevTs = recentUrlChecks.get(dedupKey);
+  if (prevTs && now - prevTs < 500) return;
+  if (recentUrlChecks.size > 128) recentUrlChecks.clear();
+  recentUrlChecks.set(dedupKey, now);
+
   const resp = await sendDaemonRpc({ op: 'check_url', url: rawUrl });
   if (resp?.status === 'url_check' && resp.blocked) {
     try {
@@ -139,6 +220,7 @@ export async function sampleTelemetryAndQuotaTick() {
     await chrome.storage.session.set({ lastQuotaTickAtMs: nowMs });
 
     if (
+      lastKnownHasQuotas &&
       !isIdle &&
       browserFocused &&
       activeTabObj?.id &&
@@ -155,7 +237,7 @@ export async function sampleTelemetryAndQuotaTick() {
           Array.isArray(tickResp.newly_hidden_elements) &&
           tickResp.newly_hidden_elements.length > 0
         ) {
-          await syncAllFromDaemon();
+          await syncAllFromDaemon(true);
         }
         if (tickResp.url_now_blocked) {
           await chrome.tabs.update(activeTabObj.id, {
@@ -163,6 +245,11 @@ export async function sampleTelemetryAndQuotaTick() {
           });
         }
       }
+    }
+
+    const { cloudPrefs } = await chrome.storage.local.get('cloudPrefs');
+    if (!cloudPrefs?.termsAcceptedVersion || cloudPrefs?.telemetryEnabled === false) {
+      return;
     }
 
     const activeTab =
@@ -187,7 +274,11 @@ export async function sampleTelemetryAndQuotaTick() {
         activeTab,
       },
     });
-    if (typeof sampleResp?.queued_count === 'number') {
+    if (
+      typeof sampleResp?.queued_count === 'number' &&
+      sampleResp.queued_count !== lastQueuedCount
+    ) {
+      lastQueuedCount = sampleResp.queued_count;
       await chrome.storage.local.set({
         cloudQueuedEvents: sampleResp.queued_count,
       });

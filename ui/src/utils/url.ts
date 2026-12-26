@@ -105,9 +105,6 @@ export function isHttpUrl(url: string): boolean {
  */
 export function isNavigableWebUrl(url: string): boolean {
   const trimmed = url.trim();
-  if (/^file:\/\//i.test(trimmed)) {
-    return true;
-  }
   return /^https?:\/\//i.test(unwrapViewSource(trimmed));
 }
 
@@ -170,7 +167,7 @@ export function looksLikeUrl(input: string): boolean {
   if (!s || /\s/.test(s)) {
     return false;
   }
-  if (/^(https?:\/\/|view-source:|file:\/\/|tst:\/\/|about:)/i.test(s)) {
+  if (/^(https?:\/\/|view-source:|about:)/i.test(s)) {
     return true;
   }
   if (/^localhost(:\d+)?(\/.*)?$/i.test(s)) {
@@ -246,7 +243,7 @@ export function normalizeOmniboxInput(
         : `https://${inner}`;
     return `view-source:${normalizedInner}`;
   }
-  if (/^(https?:\/\/|file:\/\/)/i.test(s)) {
+  if (/^https?:\/\//i.test(s)) {
     return s;
   }
   if (/^localhost(:\d+)?(\/.*)?$/i.test(s)) {
