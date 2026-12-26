@@ -529,30 +529,51 @@ fn set_default_browser() -> bool {
 }
 
 fn detect_os_version() -> String {
-    #[cfg(target_os = "macos")]
-    {
-        let ver = run_cmd_stdout("sw_vers", &["-productVersion"])
-            .map(|s| s.trim().to_string())
-            .unwrap_or_default();
-        if ver.is_empty() {
-            "macOS".to_string()
-        } else {
-            format!("macOS {ver}")
-        }
-    }
-    #[cfg(target_os = "windows")]
-    {
-        run_cmd_stdout("cmd", &["/C", "ver"])
-            .map(|s| s.trim().to_string())
-            .filter(|s| !s.is_empty())
-            .unwrap_or_else(|| "Windows".to_string())
-    }
-    #[cfg(not(any(target_os = "macos", target_os = "windows")))]
-    {
-        run_cmd_stdout("uname", &["-sr"])
-            .map(|s| s.trim().to_string())
-            .unwrap_or_else(|| "Linux".into())
-    }
+    static CACHED: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+    CACHED
+        .get_or_init(|| {
+            #[cfg(target_os = "macos")]
+            {
+                let ver = run_cmd_stdout("sw_vers", &["-productVersion"])
+                    .map(|s| s.trim().to_string())
+                    .unwrap_or_default();
+                if ver.is_empty() {
+                    "macOS".to_string()
+                } else {
+                    format!("macOS {ver}")
+                }
+            }
+            #[cfg(target_os = "windows")]
+            {
+                run_cmd_stdout("cmd", &["/D", "/C", "ver"])
+                    .map(|s| s.trim().to_string())
+                    .filter(|s| !s.is_empty())
+                    .unwrap_or_else(|| "Windows".to_string())
+            }
+            #[cfg(not(any(target_os = "macos", target_os = "windows")))]
+            {
+                run_cmd_stdout("uname", &["-sr"])
+                    .map(|s| s.trim().to_string())
+                    .unwrap_or_else(|| "Linux".into())
+            }
+        })
+        .clone()
+}
+
+fn detect_hostname(os_plat: &str) -> String {
+    static CACHED: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+    CACHED
+        .get_or_init(|| {
+            env::var("COMPUTERNAME")
+                .or_else(|_| env::var("HOSTNAME"))
+                .ok()
+                .map(|s| s.trim().to_string())
+                .filter(|s| !s.is_empty())
+                .or_else(|| run_cmd_stdout("hostname", &[]).map(|s| s.trim().to_string()))
+                .filter(|s| !s.is_empty())
+                .unwrap_or_else(|| format!("{os_plat}-pc"))
+        })
+        .clone()
 }
 
 fn random_hex_nonce() -> String {
@@ -792,15 +813,12 @@ fn handle_oauth_listen<W: Write>(writer: &mut W) -> io::Result<()> {
 fn handle_nmh_command<W: Write>(cmd: &str, writer: &mut W) -> io::Result<()> {
     match cmd {
         "nmh_host_info" => {
-            let (meta, mode) = forward_to_daemon_with_mode(r#"{"op":"get_desktop_meta"}"#);
+            let (_, mode) = forward_to_daemon_with_mode(r#"{"op":"ping"}"#);
             let is_dev = mode == "dev"
                 || env::var("DORABORA_DEV_SANDBOX")
                     .map(|v| v == "1")
                     .unwrap_or(false);
-            let core_ver = meta
-                .get("core_version")
-                .and_then(Value::as_str)
-                .unwrap_or(env!("CARGO_PKG_VERSION"));
+            let core_ver = dorabora_core::CORE_VERSION;
             let app_ver = installed_deb_version(env!("CARGO_PKG_VERSION"));
             let (granted, needs_relogin) = query_desktop_focus_status();
             let os_plat = ActivityPlatform::current_desktop().as_str();
@@ -832,7 +850,7 @@ fn handle_nmh_command<W: Write>(cmd: &str, writer: &mut W) -> io::Result<()> {
                     "enforcementActive": mode == "daemon" || is_dev,
                     "enforcementSummary": summary,
                     "chromeExtension": true,
-                    "hostname": run_cmd_stdout("hostname", &[]).map(|s| s.trim().to_string()).unwrap_or_else(|| format!("{os_plat}-pc")),
+                    "hostname": detect_hostname(os_plat),
                     "osVersion": detect_os_version(),
                     "focusFilePath": gnome_focus_file_path().to_string_lossy(),
                     "desktopFocusGranted": granted,

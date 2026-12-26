@@ -6,7 +6,13 @@ use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 use std::env;
 use std::fs;
+#[cfg(target_os = "windows")]
+use std::io::Read;
 use std::path::{Path, PathBuf};
+use std::sync::{Mutex, OnceLock};
+use std::time::{Duration, Instant};
+
+const APP_DISCOVERY_CACHE_TTL: Duration = Duration::from_secs(10);
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct InstalledApp {
@@ -598,35 +604,52 @@ fn discover_macos_apps() -> Vec<InstalledApp> {
 
 #[cfg(target_os = "windows")]
 fn discover_windows_apps() -> Vec<InstalledApp> {
-    fn collect_shortcuts(dir: &Path, depth: usize, out: &mut BTreeMap<String, InstalledApp>) {
-        if depth > 3 {
+    fn collect_start_menu_lnks(
+        dir: &Path,
+        depth: usize,
+        budget: &mut usize,
+        out: &mut BTreeMap<String, InstalledApp>,
+    ) {
+        if depth > 2 || *budget == 0 {
             return;
         }
         let Ok(entries) = fs::read_dir(dir) else {
             return;
         };
         for entry in entries.flatten() {
+            if *budget == 0 {
+                break;
+            }
+            let Ok(ft) = entry.file_type() else {
+                continue;
+            };
             let path = entry.path();
-            if path.is_dir() {
-                collect_shortcuts(&path, depth + 1, out);
+            if ft.is_dir() {
+                collect_start_menu_lnks(&path, depth + 1, budget, out);
                 continue;
             }
-            let ext = path
+            if !ft.is_file() {
+                continue;
+            }
+            let is_lnk = path
                 .extension()
                 .and_then(|s| s.to_str())
-                .map(|s| s.to_ascii_lowercase());
-            if !matches!(ext.as_deref(), Some("lnk" | "exe")) {
+                .is_some_and(|s| s.eq_ignore_ascii_case("lnk"));
+            if !is_lnk {
                 continue;
             }
+            *budget = budget.saturating_sub(1);
             let Some(stem) = path.file_stem().and_then(|s| s.to_str()) else {
                 continue;
             };
             let Some((mut app_id, label)) = normalize_windows_app_stem(stem) else {
                 continue;
             };
-            if ext.as_deref() == Some("lnk") {
-                if let Ok(bytes) = fs::read(&path) {
-                    if let Some(target_stem) = extract_lnk_exe_stem(&bytes) {
+            // Read at most the first 4 KiB header of `.lnk` so Windows Defender never scans large payloads.
+            if let Ok(f) = fs::File::open(&path) {
+                let mut buf = Vec::with_capacity(4096);
+                if f.take(4096).read_to_end(&mut buf).is_ok() {
+                    if let Some(target_stem) = extract_lnk_exe_stem(&buf) {
                         if let Some((real_id, _)) = normalize_windows_app_stem(&target_stem) {
                             app_id = real_id;
                         }
@@ -641,27 +664,63 @@ fn discover_windows_apps() -> Vec<InstalledApp> {
         }
     }
 
-    let mut roots = Vec::new();
-    if let Ok(pd) = env::var("ProgramData") {
-        roots.push(PathBuf::from(pd).join("Microsoft\\Windows\\Start Menu\\Programs"));
+    fn collect_local_programs_top_exes(dir: &Path, out: &mut BTreeMap<String, InstalledApp>) {
+        let Ok(app_dirs) = fs::read_dir(dir) else {
+            return;
+        };
+        for app_dir in app_dirs.flatten().take(80) {
+            if !app_dir.file_type().is_ok_and(|ft| ft.is_dir()) {
+                continue;
+            }
+            let Ok(files) = fs::read_dir(app_dir.path()) else {
+                continue;
+            };
+            for file in files.flatten().take(32) {
+                if !file.file_type().is_ok_and(|ft| ft.is_file()) {
+                    continue;
+                }
+                let path = file.path();
+                let is_exe = path
+                    .extension()
+                    .and_then(|s| s.to_str())
+                    .is_some_and(|s| s.eq_ignore_ascii_case("exe"));
+                if !is_exe {
+                    continue;
+                }
+                let Some(stem) = path.file_stem().and_then(|s| s.to_str()) else {
+                    continue;
+                };
+                let Some((app_id, label)) = normalize_windows_app_stem(stem) else {
+                    continue;
+                };
+                out.entry(app_id.clone()).or_insert(InstalledApp {
+                    app_id,
+                    label,
+                    icon_path: None,
+                });
+            }
+        }
     }
+
+    let mut by_id: BTreeMap<String, InstalledApp> = BTreeMap::new();
+    let mut lnk_budget: usize = 350;
     if let Ok(ad) = env::var("APPDATA") {
-        roots.push(PathBuf::from(ad).join("Microsoft\\Windows\\Start Menu\\Programs"));
+        let p = PathBuf::from(ad).join("Microsoft\\Windows\\Start Menu\\Programs");
+        collect_start_menu_lnks(&p, 0, &mut lnk_budget, &mut by_id);
+    }
+    if let Ok(pd) = env::var("ProgramData") {
+        let p = PathBuf::from(pd).join("Microsoft\\Windows\\Start Menu\\Programs");
+        collect_start_menu_lnks(&p, 0, &mut lnk_budget, &mut by_id);
     }
     if let Ok(lad) = env::var("LOCALAPPDATA") {
-        roots.push(PathBuf::from(lad).join("Programs"));
-    }
-    let mut by_id: BTreeMap<String, InstalledApp> = BTreeMap::new();
-    for root in roots {
-        collect_shortcuts(&root, 0, &mut by_id);
+        collect_local_programs_top_exes(&PathBuf::from(lad).join("Programs"), &mut by_id);
     }
     let mut list: Vec<InstalledApp> = by_id.into_values().collect();
     list.sort_by_key(|a| a.label.to_lowercase());
     list
 }
 
-/// Scans standard OS application folders and returns launchable apps sorted by label.
-pub fn discover_installed_apps() -> Vec<InstalledApp> {
+fn discover_installed_apps_uncached() -> Vec<InstalledApp> {
     #[cfg(target_os = "macos")]
     {
         discover_macos_apps()
@@ -701,6 +760,26 @@ pub fn discover_installed_apps() -> Vec<InstalledApp> {
         list.sort_by_key(|a| a.label.to_lowercase());
         list
     }
+}
+
+/// Scans standard OS application folders (cached briefly for 10s so concurrent startup
+/// RPC bursts do not re-walk the filesystem) and returns launchable apps sorted by label.
+pub fn discover_installed_apps() -> Vec<InstalledApp> {
+    type AppDiscoveryCache = OnceLock<Mutex<Option<(Instant, Vec<InstalledApp>)>>>;
+    static CACHE: AppDiscoveryCache = OnceLock::new();
+    let cache = CACHE.get_or_init(|| Mutex::new(None));
+    if let Ok(guard) = cache.lock() {
+        if let Some((ts, ref cached)) = *guard {
+            if ts.elapsed() < APP_DISCOVERY_CACHE_TTL {
+                return cached.clone();
+            }
+        }
+    }
+    let fresh = discover_installed_apps_uncached();
+    if let Ok(mut guard) = cache.lock() {
+        *guard = Some((Instant::now(), fresh.clone()));
+    }
+    fresh
 }
 
 #[cfg(test)]

@@ -492,6 +492,22 @@ pub fn handle_stream_connection<R: Read, W: Write>(
             break;
         }
         let resp = match serde_json::from_str::<Request>(trimmed) {
+            // Discover installed OS apps WITHOUT holding `state.lock()` so proxy/ping/UI RPCs never stall.
+            Ok(Request::Daemon(DaemonControlRequest::GetDesktopMeta)) => {
+                let dev_sandbox = state.lock().ok().is_some_and(|g| g.dev_sandbox);
+                let delay_choices = if dev_sandbox {
+                    vec![0, 5, 10, 15, 20, 30]
+                } else {
+                    DELAY_CHOICES_MINUTES.to_vec()
+                };
+                Response::Daemon(DaemonControlResponse::DesktopMeta {
+                    core_version: dorabora_core::CORE_VERSION.to_string(),
+                    element_catalog: element_catalog(),
+                    delay_choices,
+                    blocklist_presets: blocklist_presets(),
+                    installed_apps: discover_installed_apps(),
+                })
+            }
             // Run network update checks WITHOUT holding `state.lock()` so proxy/ping/UI RPCs never stall.
             Ok(Request::Daemon(DaemonControlRequest::CheckUpdate)) => {
                 let meta = state.lock().ok().map(|g| {
