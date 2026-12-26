@@ -485,11 +485,11 @@ pub fn extract_lnk_exe_stem(bytes: &[u8]) -> Option<String> {
     // Scan ASCII strings ending in `.exe` inside MS-SHLLINK LocalBasePath.
     let mut i = 0;
     while i < bytes.len() {
-        if bytes[i].is_ascii_graphic() && bytes[i] != b'?' && bytes[i] != b'*' {
+        if bytes[i].is_ascii_graphic() && !matches!(bytes[i], b'?' | b'*' | b'"') {
             let start = i;
             while i < bytes.len()
                 && (bytes[i].is_ascii_graphic() || bytes[i] == b' ')
-                && bytes[i] != b'"'
+                && !matches!(bytes[i], b'?' | b'*' | b'"')
             {
                 i += 1;
             }
@@ -507,6 +507,7 @@ pub fn extract_lnk_exe_stem(bytes: &[u8]) -> Option<String> {
                     }
                 }
             }
+            i = i.max(start + 1);
         } else {
             i += 1;
         }
@@ -857,5 +858,11 @@ NoDisplay=true
         );
         assert_eq!(normalize_windows_app_stem("Uninstall Steam"), None);
         assert_eq!(normalize_windows_app_stem("Dorabora"), None);
+
+        let mut lnk_blob: Vec<u8> = (0u8..=255u8).collect();
+        lnk_blob.extend_from_slice(
+            b"\x00\"C:\\Program Files\\Google\\Chrome\\Application\\chrome.exe\"\x00",
+        );
+        assert_eq!(extract_lnk_exe_stem(&lnk_blob), Some("chrome".into()));
     }
 }

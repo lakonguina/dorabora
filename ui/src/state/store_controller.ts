@@ -111,15 +111,15 @@ export class StoreController {
 
   hostInfo: HostInfo = {
     platform: 'desktop',
-    appVersion: '0.9.3',
-    coreVersion: '0.9.3',
+    appVersion: '0.9.4',
+    coreVersion: '0.9.4',
     isDev: false,
     enforcementActive: true,
     enforcementSummary: '',
   };
 
   meta: CoreMeta = {
-    core_version: '0.9.3',
+    core_version: '0.9.4',
     element_catalog: [],
     delay_choices: [0, 5, 10, 20, 30, 60, 120, 360, 720, 1440],
     blocklist_presets: [],
