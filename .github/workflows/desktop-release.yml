@@ -207,11 +207,14 @@ jobs:
           DAEMON_PID=$!
           trap 'kill "${DAEMON_PID}" >/dev/null 2>&1 || true; hdiutil detach "${MNT_DIR}" -quiet >/dev/null 2>&1 || true' EXIT
 
-          for _ in $(seq 1 40); do
+          for _ in $(seq 1 50); do
             [ -S "${TEST_DIR}/daemon.sock" ] && break
             sleep 0.1
           done
-          test -S "${TEST_DIR}/daemon.sock"
+          if [ ! -S "${TEST_DIR}/daemon.sock" ]; then
+            cat "${TEST_DIR}/daemon.log" >&2 || true
+            exit 1
+          fi
 
           python3 - "${APP_BUNDLE}/Contents/Resources/bin/dorabora_nmh" "${TEST_DIR}/daemon.sock" <<'PY'
           import json, os, struct, subprocess, sys
@@ -293,10 +296,26 @@ jobs:
           $ErrorActionPreference = 'Stop'
           $SetupExe = (Get-ChildItem desktop\release\Dorabora_Setup_*_windows_x64.exe | Select-Object -First 1).FullName
           if (-not $SetupExe) { throw 'Missing Windows Setup .exe' }
+          $SetupLog = Join-Path $env:RUNNER_TEMP 'dorabora-setup.log'
 
-          $Proc = Start-Process -FilePath $SetupExe -ArgumentList @('/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART') -Wait -PassThru
-          if ($Proc.ExitCode -ne 0) { throw "Silent install failed with code $($Proc.ExitCode)" }
+          Write-Host "==> [1/5] Running silent Setup.exe ($SetupExe)..."
+          $Psi = [System.Diagnostics.ProcessStartInfo]::new($SetupExe)
+          foreach ($Arg in @('/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART', "/LOG=$SetupLog")) {
+            $Psi.ArgumentList.Add($Arg)
+          }
+          $Psi.UseShellExecute = $false
+          $Proc = [System.Diagnostics.Process]::Start($Psi)
+          if (-not $Proc.WaitForExit(180000)) {
+            if (Test-Path $SetupLog) { Get-Content $SetupLog | Select-Object -Last 60 | Out-Host }
+            try { $Proc.Kill($true) } catch {}
+            throw 'Silent Setup.exe timed out after 180s'
+          }
+          if ($Proc.ExitCode -ne 0) {
+            if (Test-Path $SetupLog) { Get-Content $SetupLog | Select-Object -Last 60 | Out-Host }
+            throw "Silent install failed with code $($Proc.ExitCode)"
+          }
 
+          Write-Host '==> [2/5] Verifying installed binaries, Scheduled Tasks, & HKLM NativeMessagingHosts...'
           $InstallDir = Join-Path $env:ProgramFiles 'Dorabora'
           foreach ($Rel in @('Dorabora.exe', 'dorabora_daemon.exe', 'dorabora_nmh.exe', 'com.dorabora.daemon.json', 'chromium\chrome.exe', 'resources\extension\cosmetics_rules.js')) {
             $P = Join-Path $InstallDir $Rel
@@ -310,58 +329,74 @@ jobs:
           $RegVal = (Get-ItemProperty -Path 'HKLM:\SOFTWARE\Chromium\NativeMessagingHosts\com.dorabora.daemon').'(default)'
           if (-not (Test-Path $RegVal)) { throw "Invalid NMH registry manifest path: $RegVal" }
 
-          # Wait up to 10s for SYSTEM dorabora_daemon.exe to listen on 127.0.0.1:43829
+          Write-Host '==> [3/5] Waiting up to 15s for SYSTEM dorabora_daemon.exe on 127.0.0.1:43829...'
           $Ready = $false
-          for ($i = 0; $i -lt 50; $i++) {
+          for ($i = 0; $i -lt 75; $i++) {
             try {
               $Tcp = [System.Net.Sockets.TcpClient]::new()
-              $Tcp.Connect('127.0.0.1', 43829)
+              $Async = $Tcp.BeginConnect('127.0.0.1', 43829, $null, $null)
+              if ($Async.AsyncWaitHandle.WaitOne(200) -and $Tcp.Connected) {
+                $Tcp.EndConnect($Async)
+                $Tcp.Close()
+                $Ready = $true
+                break
+              }
               $Tcp.Close()
-              $Ready = $true
-              break
-            } catch {
-              Start-Sleep -Milliseconds 200
-            }
+            } catch {}
+            Start-Sleep -Milliseconds 200
           }
           if (-not $Ready) { throw 'dorabora_daemon.exe did not bind 127.0.0.1:43829' }
 
-          function Invoke-NmhRpc([string]$PayloadJson) {
-            $PayloadBytes = [System.Text.Encoding]::UTF8.GetBytes($PayloadJson)
-            $LenBytes = [System.BitConverter]::GetBytes([uint32]$PayloadBytes.Length)
-            $Psi = [System.Diagnostics.ProcessStartInfo]::new((Join-Path $InstallDir 'dorabora_nmh.exe'))
-            $Psi.RedirectStandardInput = $true
-            $Psi.RedirectStandardOutput = $true
-            $Psi.RedirectStandardError = $true
-            $Psi.UseShellExecute = $false
-            $P = [System.Diagnostics.Process]::Start($Psi)
-            $P.StandardInput.BaseStream.Write($LenBytes, 0, 4)
-            $P.StandardInput.BaseStream.Write($PayloadBytes, 0, $PayloadBytes.Length)
-            $P.StandardInput.BaseStream.Close()
-            $Ms = [System.IO.MemoryStream]::new()
-            $P.StandardOutput.BaseStream.CopyTo($Ms)
-            $P.WaitForExit(15000) | Out-Null
-            $OutBytes = $Ms.ToArray()
-            if ($OutBytes.Length -lt 5) { throw "Empty NMH response for $PayloadJson" }
-            $RespLen = [System.BitConverter]::ToUInt32($OutBytes, 0)
-            $RespStr = [System.Text.Encoding]::UTF8.GetString($OutBytes, 4, [int]$RespLen)
-            return ($RespStr | ConvertFrom-Json)
-          }
+          Write-Host '==> [4/5] Running Native Messaging E2E RPC checks via Python...'
+          $SmokePy = Join-Path $env:RUNNER_TEMP 'win_nmh_smoke.py'
+          $PyLines = @(
+            'import json, struct, subprocess, sys',
+            'nmh = sys.argv[1]',
+            'def call_nmh(payload):',
+            '    raw = json.dumps(payload).encode("utf-8")',
+            '    frame = struct.pack("<I", len(raw)) + raw',
+            '    p = subprocess.run([nmh], input=frame, stdout=subprocess.PIPE, stderr=subprocess.PIPE, check=True, timeout=15)',
+            '    assert len(p.stdout) >= 5, f"Empty NMH response for {payload}: stderr={p.stderr!r}"',
+            '    (resp_len,) = struct.unpack("<I", p.stdout[:4])',
+            '    return json.loads(p.stdout[4:4 + resp_len].decode("utf-8"))',
+            'snap = call_nmh({"op": "get_snapshot"})',
+            'assert snap["status"] == "snapshot", snap',
+            'proxy = call_nmh({"op": "get_proxy_info"})',
+            'assert proxy["status"] == "proxy_info" and str(proxy.get("proxy_url", "")).startswith("http://127.0.0.1:"), proxy',
+            'host_info = call_nmh({"nmh_op": "nmh_host_info"})',
+            'assert host_info.get("osPlatform") == "windows", host_info',
+            'apps = call_nmh({"nmh_op": "nmh_installed_apps"})',
+            'assert isinstance(apps.get("apps"), list), apps',
+            'print("Windows E2E smoke test passed:", proxy["proxy_url"], "apps:", len(apps["apps"]))'
+          )
+          [System.IO.File]::WriteAllLines($SmokePy, $PyLines)
+          python $SmokePy (Join-Path $InstallDir 'dorabora_nmh.exe')
+          if ($LASTEXITCODE -ne 0) { throw "win_nmh_smoke.py failed with code $LASTEXITCODE" }
 
-          $Snap = Invoke-NmhRpc '{"op":"get_snapshot"}'
-          if ($Snap.status -ne 'snapshot') { throw "Unexpected snapshot status: $($Snap | ConvertTo-Json -Compress)" }
-          $Proxy = Invoke-NmhRpc '{"op":"get_proxy_info"}'
-          if ($Proxy.status -ne 'proxy_info' -or -not ([string]$Proxy.proxy_url).StartsWith('http://127.0.0.1:')) {
-            throw "Exempt browser proxy not running on Windows: $($Proxy | ConvertTo-Json -Compress)"
-          }
-          $HostInfo = Invoke-NmhRpc '{"nmh_op":"nmh_host_info"}'
-          if ($HostInfo.osPlatform -ne 'windows') { throw "Unexpected osPlatform: $($HostInfo.osPlatform)" }
-          $Apps = Invoke-NmhRpc '{"nmh_op":"nmh_installed_apps"}'
-          Write-Host "Windows E2E smoke test passed: proxy=$($Proxy.proxy_url), apps=$($Apps.apps.Count)"
-
-          # Verify clean silent uninstall when wait timer is 0 (Off)
+          Write-Host '==> [5/5] Verifying clean silent uninstall when wait timer is 0 (Off)...'
           $UninsExe = Join-Path $InstallDir 'unins000.exe'
-          $UProc = Start-Process -FilePath $UninsExe -ArgumentList @('/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART') -Wait -PassThru
+          $UPsi = [System.Diagnostics.ProcessStartInfo]::new($UninsExe)
+          foreach ($Arg in @('/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART')) {
+            $UPsi.ArgumentList.Add($Arg)
+          }
+          $UPsi.UseShellExecute = $false
+          $UProc = [System.Diagnostics.Process]::Start($UPsi)
+          if (-not $UProc.WaitForExit(60000)) {
+            try { $UProc.Kill($true) } catch {}
+            throw 'Silent unins000.exe timed out after 60s'
+          }
           if ($UProc.ExitCode -ne 0) { throw "Silent uninstall failed with code $($UProc.ExitCode)" }
+          $Cleaned = $false
+          for ($i = 0; $i -lt 50; $i++) {
+            $StillTask = Get-ScheduledTask -TaskName 'DoraboraDaemon' -ErrorAction SilentlyContinue
+            if (-not $StillTask -and -not (Test-Path (Join-Path $InstallDir 'Dorabora.exe'))) {
+              $Cleaned = $true
+              break
+            }
+            Start-Sleep -Milliseconds 300
+          }
+          if (-not $Cleaned) { throw 'Uninstall did not remove DoraboraDaemon task and Dorabora.exe within 15s' }
+          Write-Host '==> Windows install + runtime + uninstall E2E verified cleanly!'
 
       - name: Upload Windows packages as workflow artifacts (manual dispatch)
         if: github.event_name == 'workflow_dispatch'

@@ -50,11 +50,11 @@ Root: HKLM; Subkey: "SOFTWARE\Policies\Chromium"; ValueType: dword; ValueName: "
 Root: HKLM; Subkey: "SOFTWARE\Policies\Chromium"; ValueType: dword; ValueName: "NTPFooterManagementNoticeEnabled"; ValueData: "0"; Flags: uninsdeletevalue
 
 [Run]
-Filename: "powershell.exe"; Parameters: "-NoProfile -ExecutionPolicy Bypass -File ""{app}\install-service.ps1"""; Flags: runhidden waituntilterminated
+Filename: "powershell.exe"; Parameters: "-NoProfile -NonInteractive -ExecutionPolicy Bypass -File ""{app}\install-service.ps1"""; Flags: runhidden waituntilterminated
 Filename: "{app}\Dorabora.exe"; Description: "Launch Dorabora"; Flags: nowait postinstall skipifsilent
 
 [UninstallRun]
-Filename: "powershell.exe"; Parameters: "-NoProfile -ExecutionPolicy Bypass -File ""{app}\uninstall-service.ps1"""; Flags: runhidden waituntilterminated; RunOnceId: "RemoveDoraboraService"
+Filename: "powershell.exe"; Parameters: "-NoProfile -NonInteractive -ExecutionPolicy Bypass -File ""{app}\uninstall-service.ps1"""; Flags: runhidden waituntilterminated; RunOnceId: "RemoveDoraboraService"
 
 [Code]
 function PrepareToInstall(var NeedsRestart: Boolean): String;
@@ -79,11 +79,12 @@ begin
   FlagPath := ExpandConstant('{commonappdata}\Dorabora\uninstall_authorized');
   if FileExists(StatePath) and (not FileExists(FlagPath)) then
   begin
-    MsgBox(
+    SuppressibleMsgBox(
       'Dorabora uninstallation is locked until your configured unlock wait time completes.' + #13#10 + #13#10 +
       'Open Dorabora -> Blocking -> Account -> Uninstall Dorabora to start your countdown, then run uninstall once the timer reaches zero.',
       mbCriticalError,
-      MB_OK
+      MB_OK,
+      IDOK
     );
     Result := False;
     Exit;

@@ -36,6 +36,7 @@ if ($LASTEXITCODE -ne 0) {
   throw "UI build failed with exit code $LASTEXITCODE"
 }
 Pop-Location
+Get-ChildItem -Path (Join-Path $RootDir 'ui\dist') -Recurse -Filter '*.map' -ErrorAction SilentlyContinue | Remove-Item -Force
 
 Write-Host '==> Compiling shared WebExtension cosmetics rules...'
 python (Join-Path $RootDir 'scripts\compile-cosmetics.py')
