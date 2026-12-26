@@ -5,6 +5,15 @@ name: desktop-release
 # and Windows (x64 Setup .exe + .zip) ONLY on release tags (v*, desktop-v*) or manual dispatch.
 on:
   workflow_dispatch:
+    inputs:
+      attach_to_tag:
+        description: 'Optional existing release tag to attach packages to'
+        required: false
+        default: ''
+      macos_only:
+        description: 'Run only the macOS package and smoke-test job'
+        required: false
+        default: 'false'
   push:
     branches: ['main', 'feat/*']
     paths:
@@ -22,8 +31,8 @@ permissions:
   contents: write
 
 concurrency:
-  group: desktop-${{ github.ref }}
-  cancel-in-progress: ${{ !startsWith(github.ref, 'refs/tags/') }}
+  group: desktop-${{ github.event_name }}-${{ github.ref }}
+  cancel-in-progress: ${{ !startsWith(github.ref, 'refs/tags/') && github.event_name != 'workflow_dispatch' }}
 
 env:
   CARGO_INCREMENTAL: '0'
@@ -31,6 +40,7 @@ env:
 
 jobs:
   build-linux:
+    if: github.event.inputs.macos_only != 'true'
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v4
@@ -144,7 +154,7 @@ jobs:
 
   build-macos:
     if: startsWith(github.ref, 'refs/tags/') || github.event_name == 'workflow_dispatch'
-    runs-on: macos-latest
+    runs-on: macos-15-intel
     steps:
       - uses: actions/checkout@v4
 
@@ -184,7 +194,21 @@ jobs:
 
       - name: Smoke-test macOS .dmg, codesign, daemon IPC, exempt proxy, and Native Messaging
         run: |
-          DMG_FILE="$(ls desktop/release/*_macos_arm64.dmg | head -n 1)"
+          for arch in arm64 x64; do
+            ARCH_DMG="$(ls desktop/release/*_macos_${arch}.dmg | head -n 1)"
+            CHK_MNT="${RUNNER_TEMP}/dora-chk-${arch}"
+            mkdir -p "${CHK_MNT}"
+            hdiutil attach "${ARCH_DMG}" -nobrowse -readonly -mountpoint "${CHK_MNT}" -quiet
+            codesign --verify --verbose=2 "${CHK_MNT}/Dorabora.app/Contents/Resources/bin/dorabora_daemon"
+            codesign --verify --verbose=2 "${CHK_MNT}/Dorabora.app/Contents/Resources/bin/dorabora_nmh"
+            codesign --verify --verbose=2 "${CHK_MNT}/Dorabora.app"
+            test -x "${CHK_MNT}/Dorabora.app/Contents/Resources/Chromium.app/Contents/MacOS/Chromium"
+            test -f "${CHK_MNT}/Dorabora.app/Contents/Resources/extension/cosmetics_rules.js"
+            hdiutil detach "${CHK_MNT}" -quiet
+          done
+
+          HOST_ARCH="$( [ "$(uname -m)" = "arm64" ] && echo arm64 || echo x64 )"
+          DMG_FILE="$(ls desktop/release/*_macos_${HOST_ARCH}.dmg | head -n 1)"
           MNT_DIR="${RUNNER_TEMP}/dora-mnt"
           TEST_DIR="${RUNNER_TEMP}/dora-smoke"
           mkdir -p "${MNT_DIR}" "${TEST_DIR}"
@@ -192,11 +216,6 @@ jobs:
           trap 'hdiutil detach "${MNT_DIR}" -quiet >/dev/null 2>&1 || true' EXIT
 
           APP_BUNDLE="${MNT_DIR}/Dorabora.app"
-          codesign --verify --verbose=2 "${APP_BUNDLE}/Contents/Resources/bin/dorabora_daemon"
-          codesign --verify --verbose=2 "${APP_BUNDLE}/Contents/Resources/bin/dorabora_nmh"
-          codesign --verify --verbose=2 "${APP_BUNDLE}"
-          test -x "${APP_BUNDLE}/Contents/Resources/Chromium.app/Contents/MacOS/Chromium"
-          test -f "${APP_BUNDLE}/Contents/Resources/extension/cosmetics_rules.js"
 
           DORABORA_DRY_RUN=0 \
           DORABORA_PROXY_LISTEN=127.0.0.1:0 \
@@ -249,14 +268,15 @@ jobs:
           path: desktop/release/*_macos_*.dmg
 
       - name: Attach macOS packages to GitHub Release
-        if: startsWith(github.ref, 'refs/tags/v') || startsWith(github.ref, 'refs/tags/desktop-v')
+        if: startsWith(github.ref, 'refs/tags/v') || startsWith(github.ref, 'refs/tags/desktop-v') || (github.event_name == 'workflow_dispatch' && github.event.inputs.attach_to_tag != '')
         uses: softprops/action-gh-release@v2
         with:
-          prerelease: ${{ contains(github.ref_name, '-rc') || contains(github.ref_name, '-beta') }}
+          tag_name: ${{ github.event.inputs.attach_to_tag || github.ref_name }}
+          prerelease: ${{ contains(github.event.inputs.attach_to_tag || github.ref_name, '-rc') || contains(github.event.inputs.attach_to_tag || github.ref_name, '-beta') }}
           files: desktop/release/*_macos_*.dmg
 
   build-windows:
-    if: startsWith(github.ref, 'refs/tags/') || github.event_name == 'workflow_dispatch'
+    if: (startsWith(github.ref, 'refs/tags/') || github.event_name == 'workflow_dispatch') && github.event.inputs.macos_only != 'true'
     runs-on: windows-latest
     steps:
       - uses: actions/checkout@v4
