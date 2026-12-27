@@ -81,11 +81,13 @@ import {
   type OnboardingGateStep,
 } from './cloud_actions.ts';
 import {
+  autoSyncPrivateListsAction,
   checkCloudListUpdatesAction,
   loadCloudListsDirectoryAction,
   lookupCloudListByLinkAction,
   publishLocalListToCloudAction,
   requestImportOrUpdateCloudListAction,
+  toggleListPublicVisibilityAction,
   unpublishCloudListAction,
 } from './cloud_lists_actions.ts';
 
@@ -120,15 +122,15 @@ export class StoreController {
 
   hostInfo: HostInfo = {
     platform: 'desktop',
-    appVersion: '0.9.5',
-    coreVersion: '0.9.5',
+    appVersion: '0.9.6',
+    coreVersion: '0.9.6',
     isDev: false,
     enforcementActive: true,
     enforcementSummary: '',
   };
 
   meta: CoreMeta = {
-    core_version: '0.9.5',
+    core_version: '0.9.6',
     element_catalog: [],
     delay_choices: [0, 5, 10, 20, 30, 60, 120, 360, 720, 1440],
     blocklist_presets: [],
@@ -167,7 +169,7 @@ export class StoreController {
   bookmarkFolderFilter = '';
   showSystemApps = false;
   openedListId: string | null = null;
-  blockingTab: 'rules' | 'activity' | 'account' = 'rules';
+  blockingTab: 'lists' | 'explore' | 'activity' | 'settings' = 'lists';
   listRulePickerOpen = false;
   listRulePickerTab: 'websites' | 'apps' | 'blocklists' = 'websites';
   listRulePickerCategory = '';
@@ -213,18 +215,16 @@ export class StoreController {
   cloudListsLoading = false;
   cloudCheckingUpdates = false;
   cloudListsError = '';
-  cloudDirectoryTab: 'public' | 'mine' | 'link' = 'public';
+  cloudDirectoryTab: 'community' | 'mine' = 'community';
   cloudDirectorySort: 'popular' | 'recent' = 'popular';
   cloudDirectoryQuery = '';
+  cloudLinkBoxOpen = false;
   cloudLinkInput = '';
   cloudLinkPreview: CloudSharedList | null = null;
   cloudPublicLists: readonly CloudSharedList[] = [];
   cloudMyLists: readonly CloudSharedList[] = [];
   availableCloudUpdates = new Map<string, CloudSharedList>();
   lastCloudUpdateCheckMs = 0;
-  shareDialogVisibility: 'private' | 'public' = 'private';
-  shareDialogDescription = '';
-  shareDialogShareUrl = '';
   copyLinkCopied = false;
   copyLinkAnnouncement = '';
 
@@ -357,10 +357,16 @@ export class StoreController {
     this.emitChange();
   }
 
-  setBlockingTab(tab: 'rules' | 'activity' | 'account'): void {
+  setBlockingTab(tab: 'lists' | 'explore' | 'activity' | 'settings'): void {
     if (this.blockingTab === tab) return;
     this.blockingTab = tab;
-    if (tab === 'activity' && !this.activityOverview && !this.activityLoading) {
+    if (tab === 'explore') {
+      void this.loadCloudListsDirectory();
+    } else if (
+      tab === 'activity' &&
+      !this.activityOverview &&
+      !this.activityLoading
+    ) {
       void this.loadActivityOverview({flush: false});
     }
     this.emitChange();
@@ -395,7 +401,7 @@ export class StoreController {
       }
       this.openedListId = null;
       if (space === 'settings') {
-        this.blockingTab = 'account';
+        this.blockingTab = 'settings';
       }
       window.location.hash = '#blocking';
       this.openInternalPage(BLOCKING_URL);
@@ -421,7 +427,7 @@ export class StoreController {
     this.listRulePickerOpen = false;
     this.listDraftMembers.clear();
     if (space === 'settings') {
-      this.blockingTab = 'account';
+      this.blockingTab = 'settings';
     }
     this.mobileActiveSpace = 'blocking';
     void this.refreshInstalledApps();
@@ -470,7 +476,7 @@ export class StoreController {
     );
     if (route === 'settings') {
       this.openedListId = null;
-      this.blockingTab = 'account';
+      this.blockingTab = 'settings';
       this.openInternalPage(BLOCKING_URL);
     } else if (route === 'blocking') {
       this.openedListId = null;
@@ -843,51 +849,21 @@ export class StoreController {
   // Cloud & Public Rule Lists Delegates
   // ---------------------------------------------------------------------------
 
-  private resetCopyLinkFeedback(): void {
-    if (this.copyLinkTimer !== null) {
-      window.clearTimeout(this.copyLinkTimer);
-      this.copyLinkTimer = null;
-    }
-    this.copyLinkCopied = false;
-    this.copyLinkAnnouncement = '';
-  }
-
-  openShareListDialog(listId: string): void {
-    const list = this.snapshot?.rule_lists.find((l) => l.id === listId);
-    const link = list?.cloud;
-    const isOwnCloud = Boolean(
-      link?.cloud_id &&
-        (!link.owner_uid || link.owner_uid === this.cloudStatus?.uid),
-    );
-    this.shareDialogVisibility =
-      link?.visibility === 'public' ? 'public' : 'private';
-    this.shareDialogDescription = link?.description ?? '';
-    this.shareDialogShareUrl =
-      link?.cloud_id && (link.visibility === 'public' || isOwnCloud)
-        ? `https://dorabora.web.app/lists/${link.cloud_id}`
-        : '';
-    this.cloudListsError = '';
-    this.resetCopyLinkFeedback();
-    this.openDialog({kind: 'share-list', listId});
-  }
-
-  openCloudDirectoryDialog(
-    initialTab: 'public' | 'mine' | 'link' = 'public',
-  ): void {
-    this.cloudListsError = '';
-    this.cloudDirectoryTab = initialTab;
-    this.openDialog({kind: 'cloud-directory'});
-    void this.loadCloudListsDirectory();
-  }
-
-  setCloudDirectoryTab(tab: 'public' | 'mine' | 'link'): void {
+  setCloudDirectoryTab(tab: 'community' | 'mine'): void {
     if (this.cloudDirectoryTab === tab) return;
     this.cloudDirectoryTab = tab;
     this.cloudListsError = '';
     this.emitChange();
-    if (tab !== 'link') {
-      void this.loadCloudListsDirectory();
+    void this.loadCloudListsDirectory();
+  }
+
+  toggleCloudLinkBox(): void {
+    this.cloudLinkBoxOpen = !this.cloudLinkBoxOpen;
+    this.cloudListsError = '';
+    if (!this.cloudLinkBoxOpen) {
+      this.cloudLinkPreview = null;
     }
+    this.emitChange();
   }
 
   setCloudDirectorySort(sort: 'popular' | 'recent'): void {
@@ -918,16 +894,6 @@ export class StoreController {
     this.emitChange();
   }
 
-  setShareDialogVisibility(visibility: 'private' | 'public'): void {
-    this.shareDialogVisibility = visibility;
-    this.emitChange();
-  }
-
-  setShareDialogDescription(description: string): void {
-    this.shareDialogDescription = description;
-    this.emitChange();
-  }
-
   async copyShareLink(url: string): Promise<void> {
     if (!url) return;
     await this.bridge.copyText(url);
@@ -948,16 +914,8 @@ export class StoreController {
     this.emitChange();
   }
 
-  publishLocalListToCloud(
-    listId: string,
-    closeModalOnSuccess = false,
-  ): Promise<void> {
-    return publishLocalListToCloudAction(this, {
-      listId,
-      visibility: this.shareDialogVisibility,
-      description: this.shareDialogDescription,
-      closeModalOnSuccess,
-    });
+  toggleListPublic(listId: string, makePublic: boolean): Promise<void> {
+    return toggleListPublicVisibilityAction(this, listId, makePublic);
   }
 
   publishQuickListUpdate(listId: string): Promise<void> {
@@ -969,8 +927,11 @@ export class StoreController {
       listId,
       visibility,
       description,
-      closeModalOnSuccess: false,
     });
+  }
+
+  autoSyncPrivateLists(listId?: string): Promise<void> {
+    return autoSyncPrivateListsAction(this, listId);
   }
 
   unpublishCloudList(listId: string): Promise<void> {
@@ -987,10 +948,7 @@ export class StoreController {
       const snap = await this.bridge.setListCloudLink(listId, null, false);
       this.availableCloudUpdates.delete(cloudId);
       this.applySnapshot(snap);
-      if (this.dialog.kind === 'share-list') {
-        this.closeDialog();
-      }
-      this.showToast('Disconnected list from cloud updates');
+      this.showToast('Disconnected from cloud updates');
     } catch (err) {
       this.showToast(
         err instanceof Error ? err.message : 'Failed to disconnect cloud list',
@@ -2857,16 +2815,30 @@ export class StoreController {
     const snap = await this.bridge.renameList(listId, trimmed);
     this.applySnapshot(snap);
     this.closeDialog();
+    void this.autoSyncPrivateLists(listId);
   }
 
   async deleteList(listId: string): Promise<void> {
     const snap = await this.bridge.deleteList(listId);
-    if (this.openedListId === listId) {
+    const stillExists = snap.rule_lists.some((l) => l.id === listId);
+    if (this.dialog.kind === 'confirm-delete-list') {
+      this.closeDialog();
+    }
+    if (!stillExists && this.openedListId === listId) {
       this.openedListId = null;
       this.listRulePickerOpen = false;
       this.listDraftMembers.clear();
     }
     this.applySnapshot(snap);
+    this.showToast(
+      stillExists ? 'List deletion scheduled' : 'List deleted',
+    );
+  }
+
+  async cancelListDeletion(listId: string): Promise<void> {
+    const snap = await this.bridge.cancelImportedListRemoval(listId);
+    this.applySnapshot(snap);
+    this.showToast('List deletion cancelled');
   }
 
   importBlocklist(

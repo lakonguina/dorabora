@@ -10,7 +10,12 @@
 import {html, nothing, type TemplateResult} from 'lit';
 
 import {CHROME_ICONS} from '../icons/chrome_icons.ts';
-import type {InstalledApp, RuleList, Snapshot} from '../model/types.ts';
+import type {
+  CloudSharedList,
+  InstalledApp,
+  RuleList,
+  Snapshot,
+} from '../model/types.ts';
 import {hasUnpublishedLocalListEdits} from '../state/cloud_lists_actions.ts';
 import type {StoreController} from '../state/store_controller.ts';
 import {
@@ -22,7 +27,6 @@ import {
   formatScheduleSummary,
   formatVisitTime,
   groupHistoryByDay,
-  inferWebsiteCategory,
   isFacetActive,
   isSystemUtilityApp,
   minutesToHhMm,
@@ -30,10 +34,7 @@ import {
 } from '../utils/format.ts';
 import {faviconUrl, hostOf, looksLikeUrl} from '../utils/url.ts';
 import {renderActivityDashboard} from './dorabora-activity-page.ts';
-import {
-  renderAccountCard,
-  renderUnlockWaitTimeCard,
-} from './dorabora-settings-page.ts';
+import {renderSettingsTab} from './dorabora-settings-page.ts';
 import {renderCommitmentSwitch} from './dorabora-switch.ts';
 
 /** Renders a 36x36 rounded icon frame for an installed OS app with clean fallback. */
@@ -161,16 +162,8 @@ export function renderBlockingPage(store: StoreController): TemplateResult {
       <header class="cr-page-header">
         <div class="cr-page-header-inner">
           <h1 class="cr-page-title">Blocking</h1>
-          ${store.blockingTab === 'rules'
+          ${store.blockingTab === 'lists'
             ? html`
-                <button
-                  type="button"
-                  class="cr-btn cr-btn-tonal"
-                  @click=${() => store.openCloudDirectoryDialog('public')}
-                >
-                  ${CHROME_ICONS.globe}
-                  <span>Browse lists</span>
-                </button>
                 <button
                   type="button"
                   class="cr-btn cr-btn-primary"
@@ -190,7 +183,20 @@ export function renderBlockingPage(store: StoreController): TemplateResult {
                   ${CHROME_ICONS.reload}
                 </button>
               `
-            : nothing}
+            : store.blockingTab === 'explore'
+              ? html`
+                  <button
+                    type="button"
+                    class="cr-icon-btn"
+                    aria-label="Reload directory"
+                    title="Reload directory"
+                    ?disabled=${store.cloudListsLoading}
+                    @click=${() => void store.loadCloudListsDirectory()}
+                  >
+                    ${CHROME_ICONS.reload}
+                  </button>
+                `
+              : nothing}
         </div>
       </header>
 
@@ -198,18 +204,29 @@ export function renderBlockingPage(store: StoreController): TemplateResult {
         <div
           class="cr-blocking-tabs"
           role="tablist"
-          aria-label="Blocking sections"
+          aria-label="Dorabora sections"
         >
           <button
             type="button"
             role="tab"
-            class="cr-blocking-tab ${store.blockingTab === 'rules'
+            class="cr-blocking-tab ${store.blockingTab === 'lists'
               ? 'is-active'
               : ''}"
-            aria-selected=${store.blockingTab === 'rules' ? 'true' : 'false'}
-            @click=${() => store.setBlockingTab('rules')}
+            aria-selected=${store.blockingTab === 'lists' ? 'true' : 'false'}
+            @click=${() => store.setBlockingTab('lists')}
           >
-            Rules
+            Lists
+          </button>
+          <button
+            type="button"
+            role="tab"
+            class="cr-blocking-tab ${store.blockingTab === 'explore'
+              ? 'is-active'
+              : ''}"
+            aria-selected=${store.blockingTab === 'explore' ? 'true' : 'false'}
+            @click=${() => store.setBlockingTab('explore')}
+          >
+            Explore
           </button>
           <button
             type="button"
@@ -225,83 +242,71 @@ export function renderBlockingPage(store: StoreController): TemplateResult {
           <button
             type="button"
             role="tab"
-            class="cr-blocking-tab ${store.blockingTab === 'account'
+            class="cr-blocking-tab ${store.blockingTab === 'settings'
               ? 'is-active'
               : ''}"
-            aria-selected=${store.blockingTab === 'account' ? 'true' : 'false'}
-            @click=${() => store.setBlockingTab('account')}
+            aria-selected=${store.blockingTab === 'settings' ? 'true' : 'false'}
+            @click=${() => store.setBlockingTab('settings')}
           >
-            Account
+            Settings
           </button>
         </div>
 
-        ${store.blockingTab === 'activity'
-          ? renderActivityDashboard(store)
-          : store.blockingTab === 'account'
-            ? renderAccountCard(store, snap)
-            : html`
-                ${renderUnlockWaitTimeCard(store, snap)}
-
-                ${pendingCloudUpdates.length > 0
-                  ? html`
-                      <div class="cr-card cr-cloud-update-banner">
-                        ${pendingCloudUpdates.map(
-                          ({list, remote}) => html`
-                            <div
-                              class="cr-row"
-                              style="flex-wrap:wrap;gap:12px"
-                            >
-                              <span class="cr-icon-tile blue">
-                                ${CHROME_ICONS.download}
-                              </span>
-                              <div class="cr-row-body">
-                                <div class="cr-row-title-line">
-                                  <div class="cr-row-title">
-                                    ${displayListName(list)}
-                                  </div>
-                                  <span class="cr-cloud-badge is-update">
-                                    v${list.cloud?.synced_version ?? 1} &rarr;
-                                    v${remote.version}
-                                  </span>
-                                </div>
-                                <div class="cr-row-subtitle">
-                                  ${remote.ruleCount}
-                                  ${remote.ruleCount === 1 ? 'rule' : 'rules'}
-                                  by ${remote.authorName} · New version ready
-                                </div>
-                              </div>
-                              <button
-                                type="button"
-                                class="cr-btn cr-btn-primary"
-                                ?disabled=${store.cloudListsBusy}
-                                @click=${() =>
-                                  store.requestImportOrUpdateCloudList(remote)}
+        ${store.blockingTab === 'explore'
+          ? renderExploreTab(store, snap)
+          : store.blockingTab === 'activity'
+            ? renderActivityDashboard(store)
+            : store.blockingTab === 'settings'
+              ? renderSettingsTab(store, snap)
+              : html`
+                  ${pendingCloudUpdates.length > 0
+                    ? html`
+                        <div class="cr-card cr-cloud-update-banner">
+                          ${pendingCloudUpdates.map(
+                            ({list, remote}) => html`
+                              <div
+                                class="cr-row"
+                                style="flex-wrap:wrap;gap:12px"
                               >
-                                Update to v${remote.version}
-                              </button>
-                            </div>
-                          `,
-                        )}
-                      </div>
-                    `
-                  : nothing}
+                                <span class="cr-icon-tile blue">
+                                  ${CHROME_ICONS.download}
+                                </span>
+                                <div class="cr-row-body">
+                                  <div class="cr-row-title-line">
+                                    <div class="cr-row-title">
+                                      ${displayListName(list)}
+                                    </div>
+                                    <span class="cr-cloud-badge is-update">
+                                      v${list.cloud?.synced_version ?? 1} &rarr;
+                                      v${remote.version}
+                                    </span>
+                                  </div>
+                                  <div class="cr-row-subtitle">
+                                    ${remote.ruleCount}
+                                    ${remote.ruleCount === 1 ? 'rule' : 'rules'}
+                                    by ${remote.authorName}
+                                  </div>
+                                </div>
+                                <button
+                                  type="button"
+                                  class="cr-btn cr-btn-primary"
+                                  ?disabled=${store.cloudListsBusy}
+                                  @click=${() =>
+                                    store.requestImportOrUpdateCloudList(
+                                      remote,
+                                    )}
+                                >
+                                  Update
+                                </button>
+                              </div>
+                            `,
+                          )}
+                        </div>
+                      `
+                    : nothing}
 
-                <div class="cr-section-bar">
-                  <span class="cr-section-label">Your rule lists</span>
-                  <div style="display:flex;align-items:center;gap:6px">
-                    ${store.cloudStatus?.signedIn
-                      ? html`
-                          <button
-                            type="button"
-                            class="cr-btn cr-btn-outline cr-btn-compact"
-                            @click=${() =>
-                              store.openCloudDirectoryDialog('mine')}
-                          >
-                            ${CHROME_ICONS.devices}
-                            <span>My synced lists</span>
-                          </button>
-                        `
-                      : nothing}
+                  <div class="cr-section-bar">
+                    <span class="cr-section-label">Your rule lists</span>
                     ${anyCloudLinked
                       ? html`
                           <button
@@ -321,15 +326,340 @@ export function renderBlockingPage(store: StoreController): TemplateResult {
                         `
                       : nothing}
                   </div>
-                </div>
 
-                <div class="cr-card">
-                  ${userLists.map((list) =>
-                    renderListSummaryRow(store, snap, list),
-                  )}
-                </div>
-              `}
+                  <div class="cr-card">
+                    ${userLists.map((list) =>
+                      renderListSummaryRow(store, snap, list),
+                    )}
+                  </div>
+                `}
       </main>
+    </div>
+  `;
+}
+
+function renderExploreTab(
+  store: StoreController,
+  snap: Snapshot,
+): TemplateResult {
+  const tab = store.cloudDirectoryTab;
+  const activeItems =
+    tab === 'community' ? store.cloudPublicLists : store.cloudMyLists;
+
+  return html`
+    <div class="cr-segmented two-cols">
+      <button
+        type="button"
+        class="cr-seg-btn ${tab === 'community' ? 'active' : ''}"
+        @click=${() => store.setCloudDirectoryTab('community')}
+      >
+        ${CHROME_ICONS.globe}
+        <span>Community</span>
+      </button>
+      <button
+        type="button"
+        class="cr-seg-btn ${tab === 'mine' ? 'active' : ''}"
+        @click=${() => store.setCloudDirectoryTab('mine')}
+      >
+        ${CHROME_ICONS.devices}
+        <span>My devices</span>
+      </button>
+    </div>
+
+    ${tab === 'community'
+      ? html`
+          ${renderMaterialSearchField(
+            'Search public lists…',
+            store.cloudDirectoryQuery,
+            (q) => store.setCloudDirectoryQuery(q),
+          )}
+
+          <div class="cr-cloud-toolbar">
+            <div class="cr-filter-pills" role="group" aria-label="Sort lists">
+              <button
+                type="button"
+                class="cr-filter-pill ${store.cloudDirectorySort === 'popular'
+                  ? 'selected'
+                  : ''}"
+                aria-pressed=${store.cloudDirectorySort === 'popular'
+                  ? 'true'
+                  : 'false'}
+                @click=${() => store.setCloudDirectorySort('popular')}
+              >
+                Popular
+              </button>
+              <button
+                type="button"
+                class="cr-filter-pill ${store.cloudDirectorySort === 'recent'
+                  ? 'selected'
+                  : ''}"
+                aria-pressed=${store.cloudDirectorySort === 'recent'
+                  ? 'true'
+                  : 'false'}
+                @click=${() => store.setCloudDirectorySort('recent')}
+              >
+                Recent
+              </button>
+            </div>
+
+            <button
+              type="button"
+              class="cr-btn cr-btn-outline cr-btn-compact"
+              @click=${() => store.toggleCloudLinkBox()}
+            >
+              ${CHROME_ICONS.paste}
+              <span>${store.cloudLinkBoxOpen ? 'Hide link import' : 'Import by link'}</span>
+            </button>
+          </div>
+
+          ${store.cloudLinkBoxOpen
+            ? html`
+                <div class="cr-card" style="padding:14px;display:flex;flex-direction:column;gap:10px">
+                  <form
+                    style="display:flex;gap:8px;align-items:center;flex-wrap:wrap"
+                    @submit=${(e: Event) => {
+                      e.preventDefault();
+                      void store.lookupCloudListByLink();
+                    }}
+                  >
+                    <input
+                      type="text"
+                      class="cr-input"
+                      style="flex:1;min-width:200px"
+                      placeholder="Paste https://dorabora.web.app/lists/lst_..."
+                      .value=${store.cloudLinkInput}
+                      @input=${(e: Event) =>
+                        store.setCloudLinkInput(
+                          (e.target as HTMLInputElement).value,
+                        )}
+                    />
+                    <button
+                      type="submit"
+                      class="cr-btn cr-btn-primary"
+                      ?disabled=${store.cloudListsLoading ||
+                      !store.cloudLinkInput.trim()}
+                    >
+                      Preview
+                    </button>
+                  </form>
+                  ${store.cloudLinkPreview
+                    ? renderExploreListCard(store, snap, store.cloudLinkPreview)
+                    : nothing}
+                </div>
+              `
+            : nothing}
+        `
+      : nothing}
+
+    ${store.cloudListsError
+      ? html`
+          <div class="cr-confirm-banner is-danger">
+            ${CHROME_ICONS.warning}
+            <div>${store.cloudListsError}</div>
+          </div>
+        `
+      : nothing}
+
+    ${tab === 'mine' && !store.cloudStatus?.signedIn
+      ? html`
+          <div class="cr-card">
+            <div class="cr-row" style="flex-wrap:wrap;gap:12px">
+              <span class="cr-icon-tile surface" aria-hidden="true">
+                ${CHROME_ICONS.devices}
+              </span>
+              <div class="cr-row-body">
+                <div class="cr-row-title">Sign in to sync across devices</div>
+                <div
+                  class="cr-row-subtitle"
+                  style="white-space:normal;text-wrap:pretty"
+                >
+                  Your lists from PC and Android appear here automatically once
+                  signed in.
+                </div>
+              </div>
+              <button
+                type="button"
+                class="cr-btn cr-btn-primary"
+                ?disabled=${store.cloudBusy}
+                @click=${() => void store.cloudSignInWithGoogle()}
+              >
+                ${store.cloudBusy ? 'Signing in…' : 'Continue with Google'}
+              </button>
+            </div>
+          </div>
+        `
+      : store.cloudListsLoading
+        ? html`<div class="cr-cloud-empty">Loading lists…</div>`
+        : activeItems.length === 0
+          ? html`
+              <div class="cr-cloud-empty">
+                ${tab === 'mine'
+                  ? 'No synced lists on your account yet. Add rules to any list and it will sync here automatically.'
+                  : store.cloudDirectoryQuery.trim()
+                    ? 'No public lists match your search.'
+                    : 'No public lists published yet. Turn on "Public list" inside any of your lists to share it.'}
+              </div>
+            `
+          : html`
+              <div class="cr-explore-list">
+                ${activeItems.map((item) =>
+                  renderExploreListCard(store, snap, item),
+                )}
+              </div>
+            `}
+  `;
+}
+
+function renderExploreListCard(
+  store: StoreController,
+  snap: Snapshot,
+  item: CloudSharedList,
+): TemplateResult {
+  const localMatch = snap.rule_lists.find(
+    (l) => l.cloud?.cloud_id === item.cloudId,
+  );
+  const syncedVersion = localMatch?.cloud?.synced_version ?? 0;
+  const hasNewerVersion = Boolean(localMatch && syncedVersion < item.version);
+  const isUpToDate = Boolean(localMatch && syncedVersion >= item.version);
+
+  const countParts: string[] = [];
+  if (item.counts.websites > 0) {
+    countParts.push(
+      `${item.counts.websites} ${
+        item.counts.websites === 1 ? 'site' : 'sites'
+      }`,
+    );
+  }
+  if (item.counts.elements > 0) {
+    countParts.push(
+      `${item.counts.elements} ${
+        item.counts.elements === 1 ? 'filter' : 'filters'
+      }`,
+    );
+  }
+  if (item.counts.apps > 0) {
+    countParts.push(
+      `${item.counts.apps} ${item.counts.apps === 1 ? 'app' : 'apps'}`,
+    );
+  }
+  if (item.counts.blocklists > 0) {
+    countParts.push(
+      `${item.counts.blocklists} ${
+        item.counts.blocklists === 1 ? 'blocklist' : 'blocklists'
+      }`,
+    );
+  }
+
+  const previewDomains = Array.from(
+    new Set([
+      ...item.rules.websites.map((w) => hostOf(w)).filter(Boolean),
+      ...item.rules.elements
+        .map((e) => hostOf(e.split('|')[0] ?? ''))
+        .filter(Boolean),
+    ]),
+  ).slice(0, 5);
+
+  const previewSamples: string[] = [
+    ...item.rules.websites.slice(0, 3),
+    ...item.rules.elements.slice(0, 2).map((e) => e.replace('|', ' · ')),
+    ...item.rules.apps.slice(0, 2),
+    ...item.rules.blocklists.slice(0, 1).map((b) => b.name),
+  ].slice(0, 5);
+  const remainingPreview = Math.max(0, item.ruleCount - previewSamples.length);
+
+  return html`
+    <div class="cr-cloud-item-card">
+      <div class="cr-cloud-item-top">
+        <div class="cr-row-body">
+          <div class="cr-row-title-line" style="flex-wrap:wrap">
+            <div class="cr-row-title">${item.name}</div>
+            <span
+              class="cr-cloud-badge ${item.visibility === 'public'
+                ? 'is-public'
+                : ''}"
+            >
+              ${item.visibility === 'private' ? 'Private' : `v${item.version}`}
+            </span>
+          </div>
+          <div class="cr-row-subtitle">
+            by ${item.authorName}
+            ${item.visibility === 'public'
+              ? ` · ${item.importsCount} ${
+                  item.importsCount === 1 ? 'import' : 'imports'
+                }`
+              : ''}
+            ${countParts.length > 0 ? ` · ${countParts.join(' · ')}` : ''}
+          </div>
+        </div>
+
+        ${hasNewerVersion
+          ? html`
+              <button
+                type="button"
+                class="cr-btn cr-btn-primary"
+                ?disabled=${store.cloudListsBusy}
+                @click=${() => store.requestImportOrUpdateCloudList(item)}
+              >
+                Update
+              </button>
+            `
+          : isUpToDate
+            ? html`
+                <span class="cr-cloud-installed-pill">
+                  ${CHROME_ICONS.check}
+                  <span>Installed</span>
+                </span>
+              `
+            : html`
+                <button
+                  type="button"
+                  class="cr-btn cr-btn-primary"
+                  ?disabled=${store.cloudListsBusy}
+                  @click=${() => store.requestImportOrUpdateCloudList(item)}
+                >
+                  Import
+                </button>
+              `}
+      </div>
+
+      ${item.description
+        ? html`<div class="cr-cloud-item-desc">${item.description}</div>`
+        : nothing}
+
+      ${previewDomains.length > 0 || previewSamples.length > 0
+        ? html`
+            <div class="cr-cloud-preview-chips">
+              ${previewDomains.map(
+                (domain) => html`
+                  <span class="cr-mini-site-chip">
+                    <img
+                      src=${faviconUrl(domain)}
+                      referrerpolicy="no-referrer"
+                      alt=""
+                      width="14"
+                      height="14"
+                      loading="lazy"
+                      @error=${(e: Event) => {
+                        (e.currentTarget as HTMLImageElement).style.display =
+                          'none';
+                      }}
+                    />
+                    <span>${domain}</span>
+                  </span>
+                `,
+              )}
+              ${previewSamples
+                .filter((s) => !previewDomains.includes(hostOf(s)))
+                .slice(0, 3)
+                .map((sample) => html`<span class="cr-cat-badge">${sample}</span>`)}
+              ${remainingPreview > 0
+                ? html`<span class="cr-cat-badge">
+                    +${remainingPreview} more
+                  </span>`
+                : nothing}
+            </div>
+          `
+        : nothing}
     </div>
   `;
 }
@@ -369,6 +699,9 @@ function renderListSummaryRow(
 
   const pendingRemoval = snap.pending_list_removals[list.id];
   const displayName = displayListName(list);
+  if (!isImported && store.listRulePickerOpen) {
+    return renderDraftListRulePicker(store, snap, list);
+  }
   const cloudLink = list.cloud;
   const remoteUpdate = cloudLink?.cloud_id
     ? store.availableCloudUpdates.get(cloudLink.cloud_id)
@@ -389,23 +722,15 @@ function renderListSummaryRow(
       cloudBadge = html`<span class="cr-cloud-badge is-update">
         Update v${remoteUpdate.version}
       </span>`;
-    } else if (hasLocalEdits) {
+    } else if (cloudLink.visibility === 'public' && hasLocalEdits) {
       cloudBadge = html`<span class="cr-cloud-badge is-dirty">
-        Local edits
+        Unpublished edits
       </span>`;
-    } else if (isCloudOwner) {
-      cloudBadge = html`<span
-        class="cr-cloud-badge ${cloudLink.visibility === 'public'
-          ? 'is-public'
-          : ''}"
-      >
-        ${cloudLink.visibility === 'public' ? 'Public' : 'Synced'} ·
-        v${cloudLink.synced_version}
-      </span>`;
-    } else {
+    } else if (cloudLink.visibility === 'public' && isCloudOwner) {
+      cloudBadge = html`<span class="cr-cloud-badge is-public">Public</span>`;
+    } else if (!isCloudOwner) {
       cloudBadge = html`<span class="cr-cloud-badge">
-        by ${cloudLink.author_name || 'Community'} ·
-        v${cloudLink.synced_version}
+        by ${cloudLink.author_name || 'Community'}
       </span>`;
     }
   }
@@ -435,7 +760,7 @@ function renderListSummaryRow(
         <div class="cr-row-subtitle">
           ${pendingRemoval !== undefined
             ? html`<span class="cr-pending-chip">
-                Removes in ${formatCountdown(pendingRemoval, store.nowMs)}
+                Deletes in ${formatCountdown(pendingRemoval, store.nowMs)}
               </span>`
             : metaParts.join(' · ')}
         </div>
@@ -470,6 +795,9 @@ function renderListDetailPage(
   const pendingDelayAt = snap.pending_list_delays[list.id];
   const pendingRemovalAt = snap.pending_list_removals[list.id];
   const displayName = displayListName(list);
+  if (!isImported && store.listRulePickerOpen) {
+    return renderDraftListRulePicker(store, snap, list);
+  }
   const cloudLink = list.cloud;
   const remoteUpdate = cloudLink?.cloud_id
     ? store.availableCloudUpdates.get(cloudLink.cloud_id)
@@ -498,30 +826,6 @@ function renderListDetailPage(
             ${CHROME_ICONS.back}
           </button>
           <h1 class="cr-page-title">${displayName}</h1>
-          ${!isImported
-            ? html`
-                <button
-                  type="button"
-                  class="cr-btn ${cloudLink
-                    ? 'cr-btn-tonal'
-                    : 'cr-btn-outline'}"
-                  @click=${() => store.openShareListDialog(list.id)}
-                >
-                  ${cloudLink?.visibility === 'public'
-                    ? CHROME_ICONS.globe
-                    : cloudLink
-                      ? CHROME_ICONS.devices
-                      : CHROME_ICONS.share}
-                  <span>
-                    ${cloudLink?.visibility === 'public'
-                      ? `Public · v${cloudLink.synced_version}`
-                      : cloudLink
-                        ? `Synced · v${cloudLink.synced_version}`
-                        : 'Share & sync'}
-                  </span>
-                </button>
-              `
-            : nothing}
           <button
             type="button"
             class="cr-icon-btn"
@@ -548,15 +852,23 @@ function renderListDetailPage(
                 >
                   ${CHROME_ICONS.edit}
                 </button>
-                <button
-                  type="button"
-                  class="cr-icon-btn"
-                  aria-label="Delete list"
-                  title="Delete list"
-                  @click=${() => void store.deleteList(list.id)}
-                >
-                  ${CHROME_ICONS.trash}
-                </button>
+                ${pendingRemovalAt === undefined
+                  ? html`
+                      <button
+                        type="button"
+                        class="cr-icon-btn"
+                        aria-label="Delete list"
+                        title="Delete list"
+                        @click=${() =>
+                          store.openDialog({
+                            kind: 'confirm-delete-list',
+                            listId: list.id,
+                          })}
+                      >
+                        ${CHROME_ICONS.trash}
+                      </button>
+                    `
+                  : nothing}
               `
             : nothing}
         </div>
@@ -603,112 +915,68 @@ function renderListDetailPage(
               </div>
             `
           : html`
-              ${cloudLink?.cloud_id
+              ${pendingRemovalAt !== undefined
                 ? html`
-                    <div
-                      class="cr-card ${remoteUpdate
-                        ? 'cr-cloud-update-banner'
-                        : ''}"
-                    >
+                    <div class="cr-card cr-delete-pending-card">
                       <div class="cr-row" style="flex-wrap:wrap;gap:12px">
-                        <span
-                          class="cr-icon-tile ${remoteUpdate
-                            ? 'blue'
-                            : cloudLink.visibility === 'public'
-                              ? 'emerald'
-                              : 'surface'}"
-                        >
-                          ${remoteUpdate
-                            ? CHROME_ICONS.download
-                            : cloudLink.visibility === 'public'
-                              ? CHROME_ICONS.globe
-                              : CHROME_ICONS.devices}
+                        <span class="cr-icon-tile warning">
+                          ${CHROME_ICONS.schedule}
                         </span>
                         <div class="cr-row-body">
                           <div class="cr-row-title">
-                            ${remoteUpdate
-                              ? `Update v${remoteUpdate.version} is available`
-                              : hasLocalEdits
-                                ? `Unpublished local edits (v${cloudLink.synced_version} on cloud)`
-                                : isCloudOwner
-                                  ? `${
-                                      cloudLink.visibility === 'public'
-                                        ? 'Public on Dorabora'
-                                        : 'Synced across your devices'
-                                    } · v${cloudLink.synced_version}`
-                                  : `Subscribed to ${
-                                      cloudLink.author_name || 'Community'
-                                    } · v${cloudLink.synced_version}`}
+                            Deleting in
+                            ${formatCountdown(pendingRemovalAt, store.nowMs)}
                           </div>
                           <div
                             class="cr-row-subtitle"
                             style="white-space:normal;text-wrap:pretty"
                           >
-                            ${remoteUpdate
-                              ? `${remoteUpdate.ruleCount} ${
-                                  remoteUpdate.ruleCount === 1
-                                    ? 'rule'
-                                    : 'rules'
-                                } by ${remoteUpdate.authorName}. New rules lock right away; removed rules respect your wait timer.`
-                              : hasLocalEdits
-                                ? 'Publish a new version so your other devices and subscribers can update.'
-                                : cloudLink.visibility === 'public'
-                                  ? `dorabora.web.app/lists/${cloudLink.cloud_id}`
-                                  : 'Available on your other devices under Browse lists > My account.'}
+                            This list and its rules stay active until the timer
+                            reaches zero.
                           </div>
                         </div>
-                        <div
-                          style="display:flex;align-items:center;gap:8px;flex-wrap:wrap"
+                        <button
+                          type="button"
+                          class="cr-btn cr-btn-outline"
+                          @click=${() => void store.cancelListDeletion(list.id)}
                         >
-                          ${remoteUpdate
-                            ? html`
-                                <button
-                                  type="button"
-                                  class="cr-btn cr-btn-primary"
-                                  ?disabled=${store.cloudListsBusy}
-                                  @click=${() =>
-                                    store.requestImportOrUpdateCloudList(
-                                      remoteUpdate,
-                                    )}
-                                >
-                                  Update to v${remoteUpdate.version}
-                                </button>
-                              `
-                            : hasLocalEdits
-                              ? html`
-                                  <button
-                                    type="button"
-                                    class="cr-btn cr-btn-primary"
-                                    ?disabled=${store.cloudListsBusy}
-                                    @click=${() =>
-                                      void store.publishQuickListUpdate(
-                                        list.id,
-                                      )}
-                                  >
-                                    ${CHROME_ICONS.upload}
-                                    <span>
-                                      ${store.cloudListsBusy
-                                        ? 'Publishing…'
-                                        : `Publish v${
-                                            cloudLink.synced_version + 1
-                                          }`}
-                                    </span>
-                                  </button>
-                                `
-                              : html`
-                                  <button
-                                    type="button"
-                                    class="cr-btn cr-btn-outline"
-                                    ?disabled=${store.cloudCheckingUpdates}
-                                    @click=${() =>
-                                      void store.checkCloudListUpdates(true)}
-                                  >
-                                    ${store.cloudCheckingUpdates
-                                      ? 'Checking…'
-                                      : 'Check update'}
-                                  </button>
-                                `}
+                          Cancel deletion
+                        </button>
+                      </div>
+                    </div>
+                  `
+                : nothing}
+
+              ${remoteUpdate
+                ? html`
+                    <div class="cr-card cr-cloud-update-banner">
+                      <div class="cr-row" style="flex-wrap:wrap;gap:12px">
+                        <span class="cr-icon-tile blue">
+                          ${CHROME_ICONS.download}
+                        </span>
+                        <div class="cr-row-body">
+                          <div class="cr-row-title">
+                            Version ${remoteUpdate.version} ready
+                          </div>
+                          <div
+                            class="cr-row-subtitle"
+                            style="white-space:normal;text-wrap:pretty"
+                          >
+                            ${remoteUpdate.ruleCount}
+                            ${remoteUpdate.ruleCount === 1 ? 'rule' : 'rules'}
+                            by ${remoteUpdate.authorName}. New rules lock right
+                            away; removed rules wait out your timer.
+                          </div>
                         </div>
+                        <button
+                          type="button"
+                          class="cr-btn cr-btn-primary"
+                          ?disabled=${store.cloudListsBusy}
+                          @click=${() =>
+                            store.requestImportOrUpdateCloudList(remoteUpdate)}
+                        >
+                          Update to v${remoteUpdate.version}
+                        </button>
                       </div>
                     </div>
                   `
@@ -759,6 +1027,149 @@ function renderListDetailPage(
                   </div>
                   ${CHROME_ICONS.chevronRight}
                 </div>
+
+                ${!cloudLink || isCloudOwner
+                  ? (() => {
+                      const isPublic = cloudLink?.visibility === 'public';
+                      const shareUrl =
+                        isPublic && cloudLink?.cloud_id
+                          ? `https://dorabora.web.app/lists/${cloudLink.cloud_id}`
+                          : '';
+                      return html`
+                        <div class="cr-row">
+                          <span
+                            class="cr-icon-tile ${isPublic
+                              ? 'emerald'
+                              : 'surface'}"
+                          >
+                            ${CHROME_ICONS.globe}
+                          </span>
+                          <div class="cr-row-body">
+                            <div class="cr-row-title">Public list</div>
+                            <div
+                              class="cr-row-subtitle"
+                              style="white-space:normal;text-wrap:pretty"
+                            >
+                              ${isPublic
+                                ? `Listed in Explore · v${cloudLink?.synced_version ?? 1}`
+                                : store.cloudStatus?.signedIn
+                                  ? 'Private · Auto-syncs across your devices'
+                                  : 'Turn on to publish in Explore and get a share link'}
+                            </div>
+                          </div>
+                          <button
+                            type="button"
+                            role="switch"
+                            aria-checked=${isPublic ? 'true' : 'false'}
+                            aria-label="Public list"
+                            class="md-switch ${store.cloudListsBusy
+                              ? 'is-busy'
+                              : ''}"
+                            ?disabled=${store.cloudListsBusy}
+                            @click=${() =>
+                              void store.toggleListPublic(list.id, !isPublic)}
+                          ></button>
+                        </div>
+
+                        ${shareUrl
+                          ? html`
+                              <div
+                                class="cr-row"
+                                style="flex-wrap:wrap;gap:10px"
+                              >
+                                <div class="cr-row-body">
+                                  <div
+                                    class="cr-share-url-text"
+                                    title=${shareUrl}
+                                  >
+                                    dorabora.web.app/lists/${cloudLink!.cloud_id}
+                                  </div>
+                                </div>
+                                <button
+                                  type="button"
+                                  class="cr-btn cr-btn-tonal cr-copy-btn ${store.copyLinkCopied
+                                    ? 'is-copied'
+                                    : ''}"
+                                  aria-label="Copy share link"
+                                  @click=${() =>
+                                    void store.copyShareLink(shareUrl)}
+                                >
+                                  ${store.copyLinkCopied
+                                    ? CHROME_ICONS.check
+                                    : CHROME_ICONS.copy}
+                                  <span>
+                                    ${store.copyLinkCopied
+                                      ? 'Copied'
+                                      : 'Copy link'}
+                                  </span>
+                                </button>
+                                <span role="status" class="cr-sr-only">
+                                  ${store.copyLinkAnnouncement}
+                                </span>
+                              </div>
+                            `
+                          : nothing}
+
+                        ${isPublic && hasLocalEdits
+                          ? html`
+                              <div
+                                class="cr-row"
+                                style="flex-wrap:wrap;gap:10px"
+                              >
+                                <div class="cr-row-body">
+                                  <div class="cr-row-title">
+                                    Unpublished changes
+                                  </div>
+                                  <div class="cr-row-subtitle">
+                                    Push your latest edits to subscribers
+                                  </div>
+                                </div>
+                                <button
+                                  type="button"
+                                  class="cr-btn cr-btn-primary"
+                                  ?disabled=${store.cloudListsBusy}
+                                  @click=${() =>
+                                    void store.publishQuickListUpdate(list.id)}
+                                >
+                                  ${CHROME_ICONS.upload}
+                                  <span>
+                                    ${store.cloudListsBusy
+                                      ? 'Publishing…'
+                                      : `Publish v${
+                                          (cloudLink?.synced_version ?? 1) + 1
+                                        }`}
+                                  </span>
+                                </button>
+                              </div>
+                            `
+                          : nothing}
+                      `;
+                    })()
+                  : html`
+                      <div class="cr-row" style="flex-wrap:wrap;gap:10px">
+                        <span class="cr-icon-tile emerald">
+                          ${CHROME_ICONS.globe}
+                        </span>
+                        <div class="cr-row-body">
+                          <div class="cr-row-title">
+                            Subscribed to ${cloudLink.author_name || 'Community'}
+                            · v${cloudLink.synced_version}
+                          </div>
+                          <div class="cr-row-subtitle">
+                            Receives rule updates from the author
+                          </div>
+                        </div>
+                        <button
+                          type="button"
+                          class="cr-btn cr-btn-outline"
+                          ?disabled=${store.cloudListsBusy}
+                          @click=${() =>
+                            void store.unlinkSubscribedCloudList(list.id)}
+                        >
+                          Disconnect
+                        </button>
+                      </div>
+                    `}
               </div>
 
               <div class="cr-section-bar" style="flex-wrap:wrap">
@@ -792,10 +1203,6 @@ function renderListDetailPage(
                     : nothing}
                 </div>
               </div>
-
-              ${store.listRulePickerOpen
-                ? renderDraftListRulePicker(store, snap, list.id)
-                : nothing}
 
               <div class="cr-card">
                 ${members.length === 0
@@ -872,9 +1279,6 @@ function renderListMemberRow(
   const ownWin = snap.windows[facet];
   const ownQuota = snap.quotas[facet];
   const subtitleParts: string[] = [info.kind];
-  if (info.category && info.category !== info.kind) {
-    subtitleParts.push(info.category);
-  }
   if (facet.startsWith('import:')) {
     const count = snap.list_import_counts[facet.slice(7)] ?? 0;
     subtitleParts.push(`${count.toLocaleString()} sites`);
@@ -956,8 +1360,10 @@ function renderListMemberRow(
 function renderDraftListRulePicker(
   store: StoreController,
   snap: Snapshot,
-  listId: string,
+  list: RuleList,
 ): TemplateResult {
+  const listId = list.id;
+  const displayName = displayListName(list);
   const draft = store.listDraftMembers;
   const alreadyInList = new Set(snap.list_members[listId] ?? []);
   const otherListNameByFacet = new Map<string, string>();
@@ -1082,247 +1488,234 @@ function renderDraftListRulePicker(
   );
 
   return html`
-    <div class="cr-card cr-picker-card">
-      <div class="cr-picker-top">
-        <div class="cr-row-title">
-          Add websites, feed filters, apps, or blocklists
+    <div class="cr-internal-page">
+      <header class="cr-page-header">
+        <div class="cr-page-header-inner">
+          <button
+            type="button"
+            class="cr-icon-btn"
+            aria-label="Back to list"
+            title="Back to list"
+            @click=${() => store.cancelListRulePicker()}
+          >
+            ${CHROME_ICONS.back}
+          </button>
+          <h1 class="cr-page-title">Add to ${displayName}</h1>
+          <button
+            type="button"
+            class="cr-btn cr-btn-primary"
+            ?disabled=${selectedCount === 0}
+            @click=${() => void store.commitDraftListChanges(listId)}
+          >
+            ${selectedCount > 0 ? `Add & lock (${selectedCount})` : 'Add & lock'}
+          </button>
         </div>
-        <div class="cr-row-subtitle">
-          Select as many items as you want, then tap
-          <strong>Add &amp; lock</strong> to confirm.
+      </header>
+
+      <main class="cr-page-content">
+        ${renderMaterialSearchField(
+          tab === 'websites'
+            ? 'Search websites, feeds, or type any URL…'
+            : tab === 'apps'
+              ? 'Search apps…'
+              : 'Search blocklists…',
+          q,
+          (next) => store.setListRulePickerQuery(next),
+        )}
+
+        <div class="cr-segmented">
+          <button
+            type="button"
+            class="cr-seg-btn ${tab === 'websites' ? 'active' : ''}"
+            @click=${() => store.setListRulePickerTab('websites')}
+          >
+            ${CHROME_ICONS.globe}
+            <span>Websites</span>
+          </button>
+          <button
+            type="button"
+            class="cr-seg-btn ${tab === 'apps' ? 'active' : ''}"
+            @click=${() => store.setListRulePickerTab('apps')}
+          >
+            ${CHROME_ICONS.apps}
+            <span>Apps</span>
+          </button>
+          <button
+            type="button"
+            class="cr-seg-btn ${tab === 'blocklists' ? 'active' : ''}"
+            @click=${() => store.setListRulePickerTab('blocklists')}
+          >
+            ${CHROME_ICONS.shieldCheck}
+            <span>Blocklists</span>
+          </button>
         </div>
-      </div>
 
-      ${renderMaterialSearchField(
-        tab === 'websites'
-          ? 'Search websites, feeds, or type any URL (e.g. x.com/explore)…'
-          : tab === 'apps'
-            ? 'Search installed or popular addictive apps…'
-            : 'Search blocklists (e.g. Porn, Gambling, Social)…',
-        q,
-        (next) => store.setListRulePickerQuery(next),
-      )}
-
-      <div class="cr-segmented">
-        <button
-          type="button"
-          class="cr-seg-btn ${tab === 'websites' ? 'active' : ''}"
-          @click=${() => store.setListRulePickerTab('websites')}
-        >
-          ${CHROME_ICONS.globe}
-          <span>Websites &amp; feeds</span>
-        </button>
-        <button
-          type="button"
-          class="cr-seg-btn ${tab === 'apps' ? 'active' : ''}"
-          @click=${() => store.setListRulePickerTab('apps')}
-        >
-          ${CHROME_ICONS.apps}
-          <span>Apps</span>
-        </button>
-        <button
-          type="button"
-          class="cr-seg-btn ${tab === 'blocklists' ? 'active' : ''}"
-          @click=${() => store.setListRulePickerTab('blocklists')}
-        >
-          ${CHROME_ICONS.shieldCheck}
-          <span>Blocklists</span>
-        </button>
-      </div>
-
-      ${tab === 'websites'
-        ? html`
-            <div
-              class="cr-filter-pills"
-              role="group"
-              aria-label="Filter websites and feeds by category"
-            >
-              <button
-                type="button"
-                class="cr-filter-pill ${activeCat === '' ? 'selected' : ''}"
-                aria-pressed=${activeCat === '' ? 'true' : 'false'}
-                @click=${() => store.setListRulePickerCategory('')}
-              >
-                All
-              </button>
-              ${WEBSITE_CATEGORIES.map(
-                (cat) => html`
-                  <button
-                    type="button"
-                    class="cr-filter-pill ${activeCat === cat
-                      ? 'selected'
-                      : ''}"
-                    aria-pressed=${activeCat === cat ? 'true' : 'false'}
-                    @click=${() => store.setListRulePickerCategory(cat)}
-                  >
-                    ${cat}
-                  </button>
-                `,
-              )}
-            </div>
-          `
-        : tab === 'apps'
-        ? html`
-            <div style="display:flex;justify-content:flex-end">
-              <button
-                type="button"
-                class="cr-filter-pill subtle ${store.showSystemApps
-                  ? 'selected'
-                  : ''}"
-                @click=${() => store.toggleShowSystemApps()}
-              >
-                ${store.showSystemApps
-                  ? 'Hide system tools'
-                  : 'Show system tools'}
-              </button>
-            </div>
-          `
-        : tab === 'blocklists'
-          ? html`
-              <div style="display:flex;justify-content:flex-end">
-                <button
-                  type="button"
-                  class="cr-btn cr-btn-tonal"
-                  @click=${() =>
-                    store.openDialog({kind: 'import-blocklist', listId})}
-                >
-                  ${CHROME_ICONS.download}
-                  <span>+ Import from URL</span>
-                </button>
-              </div>
-            `
-          : nothing}
-
-      <div class="cr-card cr-picker-list">
         ${tab === 'websites'
           ? html`
-              ${showCustomUrlRow
-                ? (() => {
-                    const customFacet = `web:${customCleanPattern}`;
-                    const inList = alreadyInList.has(customFacet);
-                    const inOther = otherListNameByFacet.get(customFacet);
-                    const inDraft = draft.has(customFacet);
-                    const customCat = inferWebsiteCategory(
-                      hostOf(customCleanPattern),
-                      snap.services,
-                    );
-                    return html`
-                      <div class="cr-row">
-                        ${renderWebsiteIconTile(hostOf(customCleanPattern))}
-                        <div class="cr-row-body">
-                          <div class="cr-row-title-line">
-                            <span class="cr-row-title"
-                              >${customCleanPattern}</span
-                            >
-                            <span
-                              class="cr-cat-badge ${customCat === 'Adult & NSFW'
-                                ? 'is-adult'
-                                : ''}"
-                            >
-                              ${customCat}
-                            </span>
+              <div
+                class="cr-filter-pills"
+                role="group"
+                aria-label="Filter websites and feeds by category"
+              >
+                <button
+                  type="button"
+                  class="cr-filter-pill ${activeCat === '' ? 'selected' : ''}"
+                  aria-pressed=${activeCat === '' ? 'true' : 'false'}
+                  @click=${() => store.setListRulePickerCategory('')}
+                >
+                  All
+                </button>
+                ${WEBSITE_CATEGORIES.map(
+                  (cat) => html`
+                    <button
+                      type="button"
+                      class="cr-filter-pill ${activeCat === cat
+                        ? 'selected'
+                        : ''}"
+                      aria-pressed=${activeCat === cat ? 'true' : 'false'}
+                      @click=${() => store.setListRulePickerCategory(cat)}
+                    >
+                      ${cat}
+                    </button>
+                  `,
+                )}
+              </div>
+            `
+          : tab === 'apps'
+            ? html`
+                <div style="display:flex;justify-content:flex-end">
+                  <button
+                    type="button"
+                    class="cr-filter-pill subtle ${store.showSystemApps
+                      ? 'selected'
+                      : ''}"
+                    @click=${() => store.toggleShowSystemApps()}
+                  >
+                    ${store.showSystemApps
+                      ? 'Hide system tools'
+                      : 'Show system tools'}
+                  </button>
+                </div>
+              `
+            : tab === 'blocklists'
+              ? html`
+                  <div style="display:flex;justify-content:flex-end">
+                    <button
+                      type="button"
+                      class="cr-btn cr-btn-tonal"
+                      @click=${() =>
+                        store.openDialog({kind: 'import-blocklist', listId})}
+                    >
+                      ${CHROME_ICONS.download}
+                      <span>+ Import from URL</span>
+                    </button>
+                  </div>
+                `
+              : nothing}
+
+        <div class="cr-card">
+          ${tab === 'websites'
+            ? html`
+                ${showCustomUrlRow
+                  ? (() => {
+                      const customFacet = `web:${customCleanPattern}`;
+                      const inList = alreadyInList.has(customFacet);
+                      const inOther = otherListNameByFacet.get(customFacet);
+                      const inDraft = draft.has(customFacet);
+                      return html`
+                        <div class="cr-row">
+                          ${renderWebsiteIconTile(hostOf(customCleanPattern))}
+                          <div class="cr-row-body">
+                            <div class="cr-row-title">${customCleanPattern}</div>
+                            <div class="cr-row-subtitle">Custom URL rule</div>
                           </div>
-                          <div class="cr-row-subtitle">Custom URL rule</div>
+                          <button
+                            type="button"
+                            class="cr-choice-chip ${inList || inDraft
+                              ? 'selected'
+                              : ''}"
+                            ?disabled=${inList || Boolean(inOther)}
+                            @click=${() =>
+                              store.toggleDraftListFacet(customFacet)}
+                          >
+                            ${inList
+                              ? '✓ In list'
+                              : inOther
+                                ? `In "${inOther}"`
+                                : inDraft
+                                  ? '✓ Selected'
+                                  : '+ Add URL'}
+                          </button>
                         </div>
-                        <button
-                          type="button"
-                          class="cr-choice-chip ${inList || inDraft
-                            ? 'selected'
-                            : ''}"
-                          ?disabled=${inList || Boolean(inOther)}
-                          @click=${() =>
-                            store.toggleDraftListFacet(customFacet)}
-                        >
-                          ${inList
-                            ? '✓ In list'
-                            : inOther
-                              ? `In "${inOther}"`
-                              : inDraft
-                                ? '✓ Selected'
-                                : '+ Add URL'}
-                        </button>
-                      </div>
-                    `;
-                  })()
-                : nothing}
-              ${webServices.length === 0 && !showCustomUrlRow
-                ? html`<div class="cr-row">
-                    <span class="cr-row-subtitle">
-                      No matching website. Type a domain like
-                      <code>example.com</code> to add it.
-                    </span>
-                  </div>`
-                : webServices.map((svc) => {
-                    const domain = svc.domain!;
-                    const webFacet = `web:${domain}`;
-                    const webInList = alreadyInList.has(webFacet);
-                    const webInOther = otherListNameByFacet.get(webFacet);
-                    const webInDraft = draft.has(webFacet);
-                    const allSiteElems = store.meta.element_catalog.filter(
-                      (e) => e.site === domain,
-                    );
-                    const elems =
-                      activeCat && svc.category !== activeCat
-                        ? allSiteElems.filter(
-                            (e) => (e.category ?? svc.category) === activeCat,
-                          )
-                        : allSiteElems;
-                    return html`
-                      <div class="cr-row" style="flex-wrap:wrap;gap:10px">
-                        ${renderWebsiteIconTile(domain)}
-                        <div class="cr-row-body">
-                          <div class="cr-row-title-line">
-                            <span class="cr-row-title">${svc.label}</span>
-                            <span
-                              class="cr-cat-badge ${svc.category ===
-                              'Adult & NSFW'
-                                ? 'is-adult'
-                                : ''}"
-                            >
-                              ${svc.category}
-                            </span>
+                      `;
+                    })()
+                  : nothing}
+                ${webServices.length === 0 && !showCustomUrlRow
+                  ? html`<div class="cr-row">
+                      <span class="cr-row-subtitle">
+                        No matching website. Type a domain like
+                        <code>example.com</code> to add it.
+                      </span>
+                    </div>`
+                  : webServices.map((svc) => {
+                      const domain = svc.domain!;
+                      const webFacet = `web:${domain}`;
+                      const webInList = alreadyInList.has(webFacet);
+                      const webInOther = otherListNameByFacet.get(webFacet);
+                      const webInDraft = draft.has(webFacet);
+                      const allSiteElems = store.meta.element_catalog.filter(
+                        (e) => e.site === domain,
+                      );
+                      const elems =
+                        activeCat && svc.category !== activeCat
+                          ? allSiteElems.filter(
+                              (e) => (e.category ?? svc.category) === activeCat,
+                            )
+                          : allSiteElems;
+                      return html`
+                        <div class="cr-row" style="flex-wrap:wrap;gap:10px">
+                          ${renderWebsiteIconTile(domain)}
+                          <div class="cr-row-body">
+                            <div class="cr-row-title">${svc.label}</div>
+                            <div class="cr-row-subtitle">${domain}</div>
                           </div>
-                          <div class="cr-row-subtitle">${domain}</div>
-                        </div>
-                        <button
-                          type="button"
-                          class="cr-choice-chip ${webInList || webInDraft
-                            ? 'selected'
-                            : ''}"
-                          ?disabled=${webInList || Boolean(webInOther)}
-                          @click=${() => store.toggleDraftListFacet(webFacet)}
-                        >
-                          ${webInList
-                            ? '✓ In list'
-                            : webInOther
-                              ? `In "${webInOther}"`
-                              : webInDraft
-                                ? '✓ Whole site'
-                                : '+ Whole site'}
-                        </button>
-                        ${elems.length > 0
-                          ? html`
-                              <div class="cr-picker-subchips">
-                                ${elems.map((e) => {
-                                  const ef = `elem:${e.site}|${e.name}`;
-                                  const elemCat = e.category ?? svc.category;
-                                  const elemInList = alreadyInList.has(ef);
-                                  const elemInOther =
-                                    otherListNameByFacet.get(ef);
-                                  const elemInDraft = draft.has(ef);
-                                  return html`
-                                    <button
-                                      type="button"
-                                      class="cr-choice-chip cr-filter-chip-item ${elemInList ||
-                                      elemInDraft
-                                        ? 'selected'
-                                        : ''}"
-                                      ?disabled=${elemInList ||
-                                      Boolean(elemInOther)}
-                                      @click=${() =>
-                                        store.toggleDraftListFacet(ef)}
-                                    >
-                                      <span>
+                          <button
+                            type="button"
+                            class="cr-choice-chip ${webInList || webInDraft
+                              ? 'selected'
+                              : ''}"
+                            ?disabled=${webInList || Boolean(webInOther)}
+                            @click=${() => store.toggleDraftListFacet(webFacet)}
+                          >
+                            ${webInList
+                              ? '✓ In list'
+                              : webInOther
+                                ? `In "${webInOther}"`
+                                : webInDraft
+                                  ? '✓ Whole site'
+                                  : '+ Whole site'}
+                          </button>
+                          ${elems.length > 0
+                            ? html`
+                                <div class="cr-picker-subchips">
+                                  ${elems.map((e) => {
+                                    const ef = `elem:${e.site}|${e.name}`;
+                                    const elemInList = alreadyInList.has(ef);
+                                    const elemInOther =
+                                      otherListNameByFacet.get(ef);
+                                    const elemInDraft = draft.has(ef);
+                                    return html`
+                                      <button
+                                        type="button"
+                                        class="cr-choice-chip cr-filter-chip-item ${elemInList ||
+                                        elemInDraft
+                                          ? 'selected'
+                                          : ''}"
+                                        ?disabled=${elemInList ||
+                                        Boolean(elemInOther)}
+                                        @click=${() =>
+                                          store.toggleDraftListFacet(ef)}
+                                      >
                                         ${elemInOther
                                           ? `Hide ${e.name} · In "${elemInOther}"`
                                           : `${
@@ -1330,228 +1723,194 @@ function renderDraftListRulePicker(
                                                 ? '✓ '
                                                 : '+ '
                                             }Hide ${e.name}`}
-                                      </span>
-                                      <span
-                                        class="cr-chip-cat ${elemCat ===
-                                        'Adult & NSFW'
-                                          ? 'is-adult'
-                                          : ''}"
-                                      >
-                                        ${elemCat}
-                                      </span>
-                                    </button>
-                                  `;
-                                })}
-                              </div>
-                            `
-                          : nothing}
+                                      </button>
+                                    `;
+                                  })}
+                                </div>
+                              `
+                            : nothing}
+                        </div>
+                      `;
+                    })}
+              `
+            : tab === 'apps'
+              ? filteredApps.length === 0
+                ? html`<div class="cr-row">
+                    <span class="cr-row-subtitle">No matching apps.</span>
+                  </div>`
+                : filteredApps.map(({app, installed, fallbackDomain}) => {
+                    const af = `app:${app.app_id}`;
+                    const inList = alreadyInList.has(af);
+                    const inOther = otherListNameByFacet.get(af);
+                    const lockedElsewhere = inList || Boolean(inOther);
+                    const inDraft = draft.has(af);
+                    const isSys =
+                      installed &&
+                      isSystemUtilityApp(
+                        app.app_id,
+                        app.label,
+                        store.hostInfo.platform,
+                      );
+                    return html`
+                      <div
+                        class="cr-row ${lockedElsewhere ? '' : 'clickable'}"
+                        @click=${() => {
+                          if (!lockedElsewhere) {
+                            store.toggleDraftListFacet(af);
+                          }
+                        }}
+                      >
+                        ${installed
+                          ? renderAppIconTile(app)
+                          : fallbackDomain
+                            ? renderWebsiteIconTile(fallbackDomain)
+                            : renderAppIconTile(app)}
+                        <div class="cr-row-body">
+                          <div class="cr-row-title">${app.label}</div>
+                          ${isSys
+                            ? html`<div class="cr-row-subtitle">
+                                System tool
+                              </div>`
+                            : !installed
+                              ? html`<div class="cr-row-subtitle">
+                                  Not installed · Pre-block
+                                </div>`
+                              : nothing}
+                        </div>
+                        <button
+                          type="button"
+                          class="cr-choice-chip ${inList || inDraft
+                            ? 'selected'
+                            : ''}"
+                          ?disabled=${lockedElsewhere}
+                        >
+                          ${inList
+                            ? '✓ In list'
+                            : inOther
+                              ? `In "${inOther}"`
+                              : inDraft
+                                ? '✓ Selected'
+                                : '+ Select'}
+                        </button>
+                      </div>
+                    `;
+                  })
+              : html`
+                  ${filteredPresets.map((preset) => {
+                    const existingImp = importedLists.find(
+                      (l) => l.source_url === preset.url,
+                    );
+                    const facet = existingImp
+                      ? `import:${existingImp.id}`
+                      : `preset:${preset.url}`;
+                    const inList = existingImp
+                      ? alreadyInList.has(`import:${existingImp.id}`)
+                      : false;
+                    const inOther = existingImp
+                      ? otherListNameByFacet.get(`import:${existingImp.id}`)
+                      : undefined;
+                    const lockedElsewhere = inList || Boolean(inOther);
+                    const inDraft = draft.has(facet);
+                    const count = existingImp
+                      ? (snap.list_import_counts[existingImp.id] ?? 0)
+                      : 0;
+                    const isMega =
+                      preset.url.includes('nsfw.oisd.nl') ||
+                      preset.url.includes('hagezi');
+                    return html`
+                      <div
+                        class="cr-row ${lockedElsewhere ? '' : 'clickable'}"
+                        @click=${() => {
+                          if (!lockedElsewhere) {
+                            store.toggleDraftListFacet(facet);
+                          }
+                        }}
+                      >
+                        <span class="cr-icon-tile emerald">
+                          ${CHROME_ICONS.shieldCheck}
+                        </span>
+                        <div class="cr-row-body">
+                          <div class="cr-row-title">${preset.label}</div>
+                          <div class="cr-row-subtitle">
+                            ${existingImp
+                              ? `${count.toLocaleString()} sites · Auto-updated daily`
+                              : isMega
+                                ? '600,000+ sites · Auto-updated daily'
+                                : 'Auto-updated daily'}
+                          </div>
+                        </div>
+                        <button
+                          type="button"
+                          class="cr-choice-chip ${inList || inDraft
+                            ? 'selected'
+                            : ''}"
+                          ?disabled=${lockedElsewhere}
+                        >
+                          ${inList
+                            ? '✓ In list'
+                            : inOther
+                              ? `In "${inOther}"`
+                              : inDraft
+                                ? '✓ Selected'
+                                : '+ Select'}
+                        </button>
                       </div>
                     `;
                   })}
-            `
-          : tab === 'apps'
-            ? filteredApps.length === 0
-              ? html`<div class="cr-row">
-                  <span class="cr-row-subtitle">No matching apps.</span>
-                </div>`
-              : filteredApps.map(({app, installed, fallbackDomain}) => {
-                  const af = `app:${app.app_id}`;
-                  const inList = alreadyInList.has(af);
-                  const inOther = otherListNameByFacet.get(af);
-                  const lockedElsewhere = inList || Boolean(inOther);
-                  const inDraft = draft.has(af);
-                  const isSys =
-                    installed &&
-                    isSystemUtilityApp(
-                      app.app_id,
-                      app.label,
-                      store.hostInfo.platform,
-                    );
-                  return html`
-                    <div
-                      class="cr-row ${lockedElsewhere ? '' : 'clickable'}"
-                      @click=${() => {
-                        if (!lockedElsewhere) {
-                          store.toggleDraftListFacet(af);
-                        }
-                      }}
-                    >
-                      ${installed
-                        ? renderAppIconTile(app)
-                        : fallbackDomain
-                          ? renderWebsiteIconTile(fallbackDomain)
-                          : renderAppIconTile(app)}
-                      <div class="cr-row-body">
-                        <div class="cr-row-title">${app.label}</div>
-                        ${isSys
-                          ? html`<div class="cr-row-subtitle">System tool</div>`
-                          : !installed
-                            ? html`<div class="cr-row-subtitle">
-                                Not installed · Pre-block
-                              </div>`
-                            : nothing}
-                      </div>
-                      <button
-                        type="button"
-                        class="cr-choice-chip ${inList || inDraft
-                          ? 'selected'
-                          : ''}"
-                        ?disabled=${lockedElsewhere}
+                  ${otherImported.map((imp) => {
+                    const facet = `import:${imp.id}`;
+                    const inList = alreadyInList.has(facet);
+                    const inOther = otherListNameByFacet.get(facet);
+                    const lockedElsewhere = inList || Boolean(inOther);
+                    const inDraft = draft.has(facet);
+                    const count = snap.list_import_counts[imp.id] ?? 0;
+                    return html`
+                      <div
+                        class="cr-row ${lockedElsewhere ? '' : 'clickable'}"
+                        @click=${() => {
+                          if (!lockedElsewhere) {
+                            store.toggleDraftListFacet(facet);
+                          }
+                        }}
                       >
-                        ${inList
-                          ? '✓ In list'
-                          : inOther
-                            ? `In "${inOther}"`
-                            : inDraft
-                              ? '✓ Selected'
-                              : '+ Select'}
-                      </button>
-                    </div>
-                  `;
-                })
-            : html`
-                ${filteredPresets.map((preset) => {
-                  const existingImp = importedLists.find(
-                    (l) => l.source_url === preset.url,
-                  );
-                  const facet = existingImp
-                    ? `import:${existingImp.id}`
-                    : `preset:${preset.url}`;
-                  const inList = existingImp
-                    ? alreadyInList.has(`import:${existingImp.id}`)
-                    : false;
-                  const inOther = existingImp
-                    ? otherListNameByFacet.get(`import:${existingImp.id}`)
-                    : undefined;
-                  const lockedElsewhere = inList || Boolean(inOther);
-                  const inDraft = draft.has(facet);
-                  const count = existingImp
-                    ? (snap.list_import_counts[existingImp.id] ?? 0)
-                    : 0;
-                  const presetCat = preset.category ?? 'Custom';
-                  const isMega =
-                    preset.url.includes('nsfw.oisd.nl') ||
-                    preset.url.includes('hagezi');
-                  return html`
-                    <div
-                      class="cr-row ${lockedElsewhere ? '' : 'clickable'}"
-                      @click=${() => {
-                        if (!lockedElsewhere) {
-                          store.toggleDraftListFacet(facet);
-                        }
-                      }}
-                    >
-                      <span class="cr-icon-tile emerald">
-                        ${CHROME_ICONS.shieldCheck}
-                      </span>
-                      <div class="cr-row-body">
-                        <div class="cr-row-title-line">
-                          <span class="cr-row-title">${preset.label}</span>
-                          <span
-                            class="cr-cat-badge ${presetCat === 'Adult & NSFW'
-                              ? 'is-adult'
-                              : ''}"
-                          >
-                            ${presetCat}
-                          </span>
+                        <span class="cr-icon-tile emerald">
+                          ${CHROME_ICONS.shieldCheck}
+                        </span>
+                        <div class="cr-row-body">
+                          <div class="cr-row-title">${imp.name}</div>
+                          <div class="cr-row-subtitle">
+                            ${count.toLocaleString()} sites · ${imp.source_url}
+                          </div>
                         </div>
-                        <div class="cr-row-subtitle">
-                          ${existingImp
-                            ? `Blocklist · ${count.toLocaleString()} sites · Auto-updated daily`
-                            : isMega
-                              ? '600,000+ global & local sites · Auto-updated daily'
-                              : 'Ready-made website blocklist · Auto-updated daily'}
-                        </div>
+                        <button
+                          type="button"
+                          class="cr-choice-chip ${inList || inDraft
+                            ? 'selected'
+                            : ''}"
+                          ?disabled=${lockedElsewhere}
+                        >
+                          ${inList
+                            ? '✓ In list'
+                            : inOther
+                              ? `In "${inOther}"`
+                              : inDraft
+                                ? '✓ Selected'
+                                : '+ Select'}
+                        </button>
                       </div>
-                      <button
-                        type="button"
-                        class="cr-choice-chip ${inList || inDraft
-                          ? 'selected'
-                          : ''}"
-                        ?disabled=${lockedElsewhere}
-                      >
-                        ${inList
-                          ? '✓ In list'
-                          : inOther
-                            ? `In "${inOther}"`
-                            : inDraft
-                              ? '✓ Selected'
-                              : '+ Select'}
-                      </button>
-                    </div>
-                  `;
-                })}
-                ${otherImported.map((imp) => {
-                  const facet = `import:${imp.id}`;
-                  const inList = alreadyInList.has(facet);
-                  const inOther = otherListNameByFacet.get(facet);
-                  const lockedElsewhere = inList || Boolean(inOther);
-                  const inDraft = draft.has(facet);
-                  const count = snap.list_import_counts[imp.id] ?? 0;
-                  return html`
-                    <div
-                      class="cr-row ${lockedElsewhere ? '' : 'clickable'}"
-                      @click=${() => {
-                        if (!lockedElsewhere) {
-                          store.toggleDraftListFacet(facet);
-                        }
-                      }}
-                    >
-                      <span class="cr-icon-tile emerald">
-                        ${CHROME_ICONS.shieldCheck}
-                      </span>
-                      <div class="cr-row-body">
-                        <div class="cr-row-title">${imp.name}</div>
-                        <div class="cr-row-subtitle">
-                          ${count.toLocaleString()} sites · ${imp.source_url}
-                        </div>
-                      </div>
-                      <button
-                        type="button"
-                        class="cr-choice-chip ${inList || inDraft
-                          ? 'selected'
-                          : ''}"
-                        ?disabled=${lockedElsewhere}
-                      >
-                        ${inList
-                          ? '✓ In list'
-                          : inOther
-                            ? `In "${inOther}"`
-                            : inDraft
-                              ? '✓ Selected'
-                              : '+ Select'}
-                      </button>
-                    </div>
-                  `;
-                })}
-                ${filteredPresets.length === 0 && otherImported.length === 0
-                  ? html`<div class="cr-row">
-                      <span class="cr-row-subtitle">
-                        No matching blocklists. Tap "+ Import from URL" to add a
-                        custom domain list.
-                      </span>
-                    </div>`
-                  : nothing}
-              `}
-      </div>
-
-      <div class="cr-picker-actions">
-        <button
-          type="button"
-          class="cr-btn cr-btn-outline"
-          @click=${() => store.cancelListRulePicker()}
-        >
-          Cancel
-        </button>
-        <button
-          type="button"
-          class="cr-btn cr-btn-primary"
-          ?disabled=${selectedCount === 0}
-          @click=${() => void store.commitDraftListChanges(listId)}
-        >
-          ${selectedCount > 0 ? `Add & lock (${selectedCount})` : 'Add & lock'}
-        </button>
-      </div>
+                    `;
+                  })}
+                  ${filteredPresets.length === 0 && otherImported.length === 0
+                    ? html`<div class="cr-row">
+                        <span class="cr-row-subtitle">
+                          No matching blocklists. Tap "+ Import from URL" to add
+                          a custom domain list.
+                        </span>
+                      </div>`
+                    : nothing}
+                `}
+        </div>
+      </main>
     </div>
   `;
 }

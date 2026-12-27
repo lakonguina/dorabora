@@ -205,6 +205,7 @@ export async function executeConfirmedLockAction(
         await store.assignFacetToList(`web:${action.pattern}`, action.listId);
       }
       await store.addPathRule(action.pattern);
+      void store.autoSyncPrivateLists(action.listId ?? 'default');
     } else if (action.op === 'app') {
       await store.setAppBlocked(action.appId, true);
       store.showToast('App blocked');
@@ -260,6 +261,7 @@ export async function executeConfirmedLockAction(
       }
       store.cancelListRulePicker();
       store.showToast('List saved');
+      void store.autoSyncPrivateLists(action.listId);
     } else if (action.op === 'cloud-list') {
       await applyRemoteCloudListToStoreAction(
         store,

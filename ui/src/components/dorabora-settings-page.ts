@@ -186,12 +186,25 @@ function renderSettingsSubpage(
   }
 }
 
-export function renderUnlockWaitTimeCard(
+export function renderSettingsTab(
   store: StoreController,
   snap: Snapshot,
 ): TemplateResult {
+  const host = store.hostInfo;
+  const platformLabel = host.platform === 'android' ? 'Android' : 'Desktop';
   const pendingDelay = snap.pending_delay;
+  const uninstallAuthorized = Boolean(snap.uninstall_authorized);
+  const pendingUninstallAt = snap.pending_uninstall_at ?? null;
+  const maxDelayMin = Math.max(
+    snap.delay_minutes,
+    ...Object.values(snap.list_delays),
+    0,
+  );
+
   return html`
+    <div class="cr-section-bar">
+      <span class="cr-section-label">Protection</span>
+    </div>
     <div class="cr-card">
       <button
         type="button"
@@ -208,7 +221,7 @@ export function renderUnlockWaitTimeCard(
           ${CHROME_ICONS.schedule}
         </span>
         <div class="cr-row-body">
-          <div class="cr-row-title">Unlock wait time</div>
+          <div class="cr-row-title">Default unlock wait time</div>
           <div class="cr-row-subtitle" style="text-wrap:pretty">
             Blocking is instant. Unblocking waits out this timer.
           </div>
@@ -226,54 +239,6 @@ export function renderUnlockWaitTimeCard(
         </span>
         <span aria-hidden="true">${CHROME_ICONS.chevronRight}</span>
       </button>
-    </div>
-  `;
-}
-
-export function renderAppManagementCard(
-  store: StoreController,
-  snap: Snapshot,
-): TemplateResult {
-  const host = store.hostInfo;
-  const platformLabel = host.platform === 'android' ? 'Android' : 'Linux PC';
-  const uninstallAuthorized = Boolean(snap.uninstall_authorized);
-  const pendingUninstallAt = snap.pending_uninstall_at ?? null;
-  const maxDelayMin = Math.max(
-    snap.delay_minutes,
-    ...Object.values(snap.list_delays),
-    0,
-  );
-
-  return html`
-    <div class="cr-card">
-      <div class="cr-row" style="flex-wrap:wrap">
-        <span class="cr-icon-tile surface" aria-hidden="true">
-          ${CHROME_ICONS.info}
-        </span>
-        <div class="cr-row-body">
-          <div class="cr-row-title">Dorabora</div>
-          <div class="cr-row-subtitle">
-            Version ${host.appVersion} · ${platformLabel}
-          </div>
-          ${store.updateStatus
-            ? html`<div
-                class="cr-row-subtitle"
-                style="color:var(--cr-primary);margin-top:4px;font-weight:500;white-space:normal"
-              >
-                ${store.updateStatus}
-              </div>`
-            : nothing}
-        </div>
-        <div style="display:flex;gap:8px;flex-shrink:0;flex-wrap:wrap">
-          <button
-            type="button"
-            class="cr-btn cr-btn-tonal"
-            @click=${() => void store.checkForUpdates()}
-          >
-            Check for updates
-          </button>
-        </div>
-      </div>
 
       <div class="cr-row" style="flex-wrap:wrap;gap:12px">
         <span class="cr-icon-tile surface" aria-hidden="true">
@@ -339,7 +304,17 @@ export function renderAppManagementCard(
                 `}
         </div>
       </div>
+    </div>
 
+    <div class="cr-section-bar">
+      <span class="cr-section-label">Account</span>
+    </div>
+    ${renderAccountSettings(store, false)}
+
+    <div class="cr-section-bar">
+      <span class="cr-section-label">App</span>
+    </div>
+    <div class="cr-card">
       ${!host.chromeExtension
         ? html`
             <button
@@ -361,21 +336,36 @@ export function renderAppManagementCard(
             </button>
           `
         : nothing}
+
+      <div class="cr-row" style="flex-wrap:wrap">
+        <span class="cr-icon-tile surface" aria-hidden="true">
+          ${CHROME_ICONS.info}
+        </span>
+        <div class="cr-row-body">
+          <div class="cr-row-title">Dorabora</div>
+          <div class="cr-row-subtitle">
+            Version ${host.appVersion} · ${platformLabel}
+          </div>
+          ${store.updateStatus
+            ? html`<div
+                class="cr-row-subtitle"
+                style="color:var(--cr-primary);margin-top:4px;font-weight:500;white-space:normal"
+              >
+                ${store.updateStatus}
+              </div>`
+            : nothing}
+        </div>
+        <button
+          type="button"
+          class="cr-btn cr-btn-tonal"
+          @click=${() => void store.checkForUpdates()}
+        >
+          Check for updates
+        </button>
+      </div>
     </div>
 
-    ${host.isDev
-      ? html`<div style="margin-top:14px">${renderDevSettings(store)}</div>`
-      : nothing}
-  `;
-}
-
-export function renderAccountCard(
-  store: StoreController,
-  snap?: Snapshot,
-): TemplateResult {
-  return html`
-    ${renderAccountSettings(store, false)}
-    ${snap ? renderAppManagementCard(store, snap) : nothing}
+    ${host.isDev ? renderDevSettings(store) : nothing}
   `;
 }
 
@@ -400,7 +390,7 @@ function renderAccountSettings(
   };
 
   return html`
-    <div class="cr-card" style="margin-bottom:16px">
+    <div class="cr-card">
       ${cloud.signedIn
         ? html`
             <div
@@ -417,7 +407,7 @@ function renderAccountSettings(
                 >
                   ${cloud.desktopFocusNeedsRelogin
                     ? 'App tracking extension installed. Log out and back into your desktop session once to activate.'
-                    : 'Cross-device activity syncs automatically in the background.'}
+                    : 'Your lists and screen time sync automatically across devices.'}
                 </div>
               </div>
               <button
@@ -442,8 +432,8 @@ function renderAccountSettings(
                   class="cr-row-subtitle"
                   style="white-space:normal;text-wrap:pretty"
                 >
-                  Sync screen time, websites, and open apps automatically across
-                  PC and Android.
+                  Sync rule lists and screen time across PC and Android, or
+                  publish public lists.
                 </div>
               </div>
               <button
@@ -475,30 +465,6 @@ function renderAccountSettings(
               </button>
             </div>
           `}
-
-      <button
-        type="button"
-        class="cr-row clickable"
-        style="width:100%;border:0;border-top:1px solid var(--cr-divider);background:transparent;text-align:left;min-block-size:56px"
-        @click=${() =>
-          store.openCloudDirectoryDialog(cloud.signedIn ? 'mine' : 'public')}
-      >
-        <span class="cr-icon-tile surface" aria-hidden="true">
-          ${cloud.signedIn ? CHROME_ICONS.devices : CHROME_ICONS.globe}
-        </span>
-        <div class="cr-row-body">
-          <div class="cr-row-title">Synced &amp; public rule lists</div>
-          <div
-            class="cr-row-subtitle"
-            style="white-space:normal;text-wrap:pretty"
-          >
-            ${cloud.signedIn
-              ? 'Import your saved lists onto this device or browse public community setups.'
-              : 'Browse public community rule lists or sign in to sync your own across devices.'}
-          </div>
-        </div>
-        <span aria-hidden="true">${CHROME_ICONS.chevronRight}</span>
-      </button>
 
       ${store.hostInfo.platform === 'android' &&
       cloud.usageAccessGranted === false

@@ -62,7 +62,7 @@ export async function publishLocalListToCloudAction(
     readonly listId: string;
     readonly visibility: 'private' | 'public';
     readonly description: string;
-    readonly closeModalOnSuccess?: boolean;
+    readonly silent?: boolean;
   },
 ): Promise<void> {
   if (!store.snapshot) return;
@@ -107,22 +107,115 @@ export async function publishLocalListToCloudAction(
     );
     store.availableCloudUpdates.delete(remote.cloudId);
     store.applySnapshot(snap);
-    store.shareDialogShareUrl = remote.shareUrl;
-    if (params.closeModalOnSuccess) {
-      store.closeDialog();
+    if (!params.silent) {
+      store.showToast(
+        params.visibility === 'public'
+          ? `Published "${remote.name}" (v${remote.version})`
+          : `"${remote.name}" is now private`,
+      );
     }
-    store.showToast(
-      params.visibility === 'public'
-        ? `Published "${remote.name}" (v${remote.version})`
-        : `Synced "${remote.name}" to your account (v${remote.version})`,
-    );
   } catch (err) {
     const msg = err instanceof Error ? err.message : 'Failed to publish list';
     store.cloudListsError = msg;
-    store.showToast(msg);
+    if (!params.silent) {
+      store.showToast(msg);
+    }
   } finally {
     store.cloudListsBusy = false;
     store.emitChange();
+  }
+}
+
+/** Toggles a list between Public (listed in Explore with share link) and Private (auto-synced to account). */
+export async function toggleListPublicVisibilityAction(
+  store: StoreController,
+  listId: string,
+  makePublic: boolean,
+): Promise<void> {
+  const snap = store.snapshot;
+  if (!snap) return;
+  const list = snap.rule_lists.find((l) => l.id === listId);
+  if (!list || list.source_url !== null) return;
+
+  if (makePublic) {
+    if (!store.cloudStatus?.signedIn) {
+      await store.cloudSignInWithGoogle();
+      if (!store.cloudStatus?.signedIn) return;
+    }
+    const members = store.snapshot?.list_members[listId] ?? [];
+    if (members.length === 0) {
+      store.showToast('Add at least 1 rule before making this list public');
+      return;
+    }
+    await publishLocalListToCloudAction(store, {
+      listId,
+      visibility: 'public',
+      description: list.cloud?.description ?? '',
+    });
+    return;
+  }
+
+  if (!list.cloud?.cloud_id) return;
+  if (!store.cloudStatus?.signedIn) {
+    await store.unlinkSubscribedCloudList(listId);
+    return;
+  }
+  await publishLocalListToCloudAction(store, {
+    listId,
+    visibility: 'private',
+    description: list.cloud?.description ?? '',
+  });
+}
+
+/** Silently syncs owned private rule lists to the signed-in Google account in the background. */
+export async function autoSyncPrivateListsAction(
+  store: StoreController,
+  specificListId?: string,
+): Promise<void> {
+  const snap = store.snapshot;
+  const uid = store.cloudStatus?.uid;
+  if (!snap || !store.cloudStatus?.signedIn || !uid) return;
+
+  const candidates = snap.rule_lists.filter((l) => {
+    if (l.source_url !== null) return false;
+    if (specificListId && l.id !== specificListId) return false;
+    const link = l.cloud;
+    if (link) {
+      if (link.owner_uid && link.owner_uid !== uid) return false;
+      if (link.visibility === 'public') return false;
+      return hasUnpublishedLocalListEdits(l, snap, uid);
+    }
+    return (snap.list_members[l.id]?.length ?? 0) > 0;
+  });
+
+  for (const list of candidates) {
+    try {
+      const exported = await store.bridge.exportListRules(list.id);
+      const cleanTitle = displayListName(list);
+      const existingCloudId =
+        exported.cloud?.owner_uid === uid ? exported.cloud.cloud_id : undefined;
+      const resp = await store.bridge.cloudListsCall<{
+        readonly ok: boolean;
+        readonly list: CloudSharedList;
+      }>('publish_list', {
+        ...(existingCloudId ? {cloudId: existingCloudId} : {}),
+        localListId: list.id,
+        name: cleanTitle,
+        description: list.cloud?.description ?? '',
+        visibility: 'private',
+        rules: exported.rules,
+      });
+      const remote = resp.list;
+      const link = toCloudListLink(remote, uid);
+      const updatedSnap = await store.bridge.setListCloudLink(
+        list.id,
+        link,
+        true,
+      );
+      store.applySnapshot(updatedSnap);
+    } catch {
+      // Background auto-sync stays non-intrusive when offline or rate-limited.
+    }
   }
 }
 
@@ -161,12 +254,11 @@ export async function unpublishCloudListAction(
   }
 }
 
-/** Loads either the Public directory or My Account lists inside the Cloud Directory modal. */
+/** Loads either the Community directory or My Devices lists inside the Explore tab. */
 export async function loadCloudListsDirectoryAction(
   store: StoreController,
 ): Promise<void> {
   const tab = store.cloudDirectoryTab;
-  if (tab === 'link') return;
   if (tab === 'mine' && !store.cloudStatus?.signedIn) {
     store.cloudMyLists = [];
     store.emitChange();
@@ -177,7 +269,7 @@ export async function loadCloudListsDirectoryAction(
   store.cloudListsError = '';
   store.emitChange();
   try {
-    if (tab === 'public') {
+    if (tab === 'community') {
       const resp = await store.bridge.cloudListsCall<{
         readonly lists?: readonly CloudSharedList[];
       }>('list_public', {
@@ -187,6 +279,7 @@ export async function loadCloudListsDirectoryAction(
       });
       store.cloudPublicLists = Array.isArray(resp.lists) ? resp.lists : [];
     } else {
+      await autoSyncPrivateListsAction(store);
       const resp = await store.bridge.cloudListsCall<{
         readonly lists?: readonly CloudSharedList[];
       }>('list_mine');
@@ -333,9 +426,6 @@ export async function applyRemoteCloudListToStoreAction(
 
     store.availableCloudUpdates.delete(freshRemote.cloudId);
     store.applySnapshot(finalSnap);
-    if (store.dialog.kind === 'cloud-directory') {
-      store.closeDialog();
-    }
     store.showToast(
       isUpdate
         ? `Updated "${freshRemote.name}" to v${freshRemote.version}`

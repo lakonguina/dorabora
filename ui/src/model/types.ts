@@ -428,9 +428,6 @@ export type ModalDialogState =
       readonly isNew: boolean;
     }
   | {
-      readonly kind: 'share-list';
+      readonly kind: 'confirm-delete-list';
       readonly listId: string;
-    }
-  | {
-      readonly kind: 'cloud-directory';
     };

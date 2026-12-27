@@ -115,13 +115,9 @@ export async function cloudSignInWithGoogleAction(
     store.showToast('Signed in with Google');
     reportOpenTabsForTelemetry(store);
     if (status?.signedIn) {
-      if (store.dialog.kind === 'share-list') {
-        store.cloudListsError = '';
-      }
-      if (
-        store.dialog.kind === 'cloud-directory' &&
-        store.cloudDirectoryTab === 'mine'
-      ) {
+      store.cloudListsError = '';
+      void store.autoSyncPrivateLists();
+      if (store.blockingTab === 'explore') {
         void store.loadCloudListsDirectory();
       }
       if (

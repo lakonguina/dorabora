@@ -498,14 +498,19 @@ fn rule_can_be_moved_to_another_list() {
 }
 
 #[test]
-fn deleting_list_returns_rules_to_default() {
+fn deleting_list_with_zero_delay_removes_list_and_its_rules() {
     let mut s = Store::new();
     s.block_web("x.com");
+    s.block_web("reddit.com");
     let id = s.create_list("Social", None);
     s.assign_to_list("web:x.com", &id);
     s.delete_list(&id);
     assert!(!s.rule_lists().iter().any(|l| l.id == id));
-    assert_eq!(s.members_of(DEFAULT_LIST_ID), vec!["web:x.com".to_string()]);
+    assert!(!s.blocked_web().contains("x.com"));
+    assert_eq!(
+        s.members_of(DEFAULT_LIST_ID),
+        vec!["web:reddit.com".to_string()]
+    );
 }
 
 #[test]
@@ -682,10 +687,24 @@ fn delete_list_cannot_bypass_active_reflection_delay() {
     s.assign_to_list("web:x.com", &id);
     s.request_list_delay(&id, Some(60));
 
-    // Refused while list has members and a 60m reflection delay.
-    s.delete_list(&id);
+    // Schedules deletion using the list's own 60m wait time instead of bypassing immediately.
+    let t0 = 10_000;
+    s.delete_list_at(&id, t0);
     assert!(s.rule_lists().iter().any(|l| l.id == id));
     assert_eq!(s.members_of(&id), vec!["web:x.com".to_string()]);
+    assert!(s.blocked_web().contains("x.com"));
+    assert_eq!(s.pending_import_removal_at(&id), Some(t0 + 60 * 60_000));
+
+    // Cancelling deletion keeps the list and rules locked.
+    s.cancel_imported_list_removal(&id);
+    assert_eq!(s.pending_import_removal_at(&id), None);
+
+    // Re-scheduling and maturing removes both the list and its rules cleanly.
+    s.delete_list_at(&id, t0);
+    s.mature_at(t0 + 60 * 60_000);
+    assert!(!s.rule_lists().iter().any(|l| l.id == id));
+    assert!(!s.blocked_web().contains("x.com"));
+    assert!(s.members_of(DEFAULT_LIST_ID).is_empty());
 }
 
 #[test]

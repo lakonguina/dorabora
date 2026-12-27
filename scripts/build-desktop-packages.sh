@@ -153,6 +153,62 @@ fi
 LOAD_EXT_ARG="${EXT_DIR},${THEME_DIR}"
 if [ -f "/etc/chromium/policies/managed/dorabora.json" ] && grep -q "https://dorabora.web.app/extension/updates.xml" "/etc/chromium/policies/managed/dorabora.json" 2>/dev/null; then
   LOAD_EXT_ARG="${THEME_DIR}"
+  # If a .deb upgrade shipped a newer extension than Chromium's cached policy CRX
+  # and the update server is reachable, clear the stale cached CRX so Chromium
+  # immediately force-installs the latest version on startup instead of waiting hours.
+  if [ ! -e "${PROFILE_DIR}/SingletonLock" ] && command -v python3 >/dev/null 2>&1; then
+    python3 - "${EXT_DIR}/manifest.json" "${PROFILE_DIR}/Default" "${EXT_ID}" <<'PY' || true
+import json, pathlib, shutil, sys, urllib.request
+
+bundled_manifest = pathlib.Path(sys.argv[1])
+default_dir = pathlib.Path(sys.argv[2])
+ext_id = sys.argv[3]
+
+def parse_ver(v: str):
+    try:
+        return tuple(int(p) for p in v.strip().split("."))
+    except Exception:
+        return (0,)
+
+try:
+    bundled_ver = parse_ver(json.loads(bundled_manifest.read_text(encoding="utf-8")).get("version", "0"))
+except Exception:
+    sys.exit(0)
+
+ext_dir = default_dir / "Extensions" / ext_id
+if not ext_dir.is_dir():
+    sys.exit(0)
+
+installed_vers = []
+for m in ext_dir.glob("*/manifest.json"):
+    try:
+        installed_vers.append(parse_ver(json.loads(m.read_text(encoding="utf-8")).get("version", "0")))
+    except Exception:
+        pass
+
+if not installed_vers or max(installed_vers) >= bundled_ver:
+    sys.exit(0)
+
+try:
+    with urllib.request.urlopen("https://dorabora.web.app/extension/updates.xml", timeout=2.5) as resp:
+        if resp.status != 200:
+            sys.exit(0)
+except Exception:
+    sys.exit(0)
+
+shutil.rmtree(ext_dir, ignore_errors=True)
+prefs_path = default_dir / "Preferences"
+if prefs_path.is_file():
+    try:
+        prefs = json.loads(prefs_path.read_text(encoding="utf-8"))
+        settings = prefs.get("extensions", {}).get("settings")
+        if isinstance(settings, dict) and ext_id in settings:
+            del settings[ext_id]
+            prefs_path.write_text(json.dumps(prefs), encoding="utf-8")
+    except Exception:
+        pass
+PY
+  fi
 fi
 
 STARTUP_ARGS=("$@")

@@ -16,11 +16,13 @@ import type {
 } from '../model/types.ts';
 import {
   applyRemoteCloudListToStoreAction,
+  autoSyncPrivateListsAction,
   checkCloudListUpdatesAction,
   hasUnpublishedLocalListEdits,
   parseCloudListIdInput,
   publishLocalListToCloudAction,
   requestImportOrUpdateCloudListAction,
+  toggleListPublicVisibilityAction,
 } from './cloud_lists_actions.ts';
 import type {StoreController} from './store_controller.ts';
 
@@ -248,9 +250,70 @@ test('publishLocalListToCloudAction exports rules, publishes via bridge, and lin
 
   assert.equal(linkedCloudId, remote.cloudId);
   assert.equal(stampedHash, true);
-  assert.equal(fakeStore.shareDialogShareUrl, remote.shareUrl);
   assert.equal(fakeStore.availableCloudUpdates.has(remote.cloudId), false);
   assert.match(lastToast, /Published "Deep Work Setup" \(v3\)/);
+});
+
+test('toggleListPublicVisibilityAction blocks publishing 0-rule lists and autoSyncPrivateListsAction skips public lists', async () => {
+  let toast = '';
+  const publishedCalls: string[] = [];
+  const snap = makeMinimalSnapshot({
+    rule_lists: [
+      {id: 'empty', name: 'Empty', is_default: false, source_url: null},
+      {id: 'priv', name: 'Private', is_default: false, source_url: null},
+      {
+        id: 'pub',
+        name: 'Public',
+        is_default: false,
+        source_url: null,
+        cloud: {
+          cloud_id: 'lst_a1b2c3d4e5f6a7b8c9d0',
+          owner_uid: 'uid_me',
+          author_name: 'Laury',
+          description: '',
+          visibility: 'public',
+          synced_version: 1,
+          updated_at_ms: 1000,
+          synced_hash: 'old_hash',
+        },
+      },
+    ],
+    list_members: {empty: [], priv: ['web:x.com'], pub: ['web:youtube.com']},
+    list_local_hashes: {empty: 'h0', priv: 'h1', pub: 'edited_hash'},
+  });
+
+  const fakeStore = {
+    snapshot: snap,
+    cloudStatus: {signedIn: true, uid: 'uid_me'},
+    cloudListsBusy: false,
+    cloudListsError: '',
+    availableCloudUpdates: new Map<string, CloudSharedList>(),
+    bridge: {
+      async exportListRules(listId: string) {
+        return {listId, name: listId, rules: makeRules(), cloud: null};
+      },
+      async cloudListsCall(action: string, payload: Record<string, unknown>) {
+        if (action === 'publish_list') {
+          publishedCalls.push(String(payload.localListId));
+        }
+        return {ok: true, list: makeRemoteList({visibility: 'private'})};
+      },
+      async setListCloudLink() {
+        return snap;
+      },
+    },
+    applySnapshot() {},
+    emitChange() {},
+    showToast(msg: string) {
+      toast = msg;
+    },
+  } as unknown as StoreController;
+
+  await toggleListPublicVisibilityAction(fakeStore, 'empty', true);
+  assert.match(toast, /Add at least 1 rule/);
+
+  await autoSyncPrivateListsAction(fakeStore);
+  assert.deepEqual(publishedCalls, ['priv']);
 });
 
 test('checkCloudListUpdatesAction & applyRemoteCloudListToStoreAction detect and apply updates', async () => {
@@ -296,7 +359,6 @@ test('checkCloudListUpdatesAction & applyRemoteCloudListToStoreAction detect and
     cloudListsBusy: false,
     cloudCheckingUpdates: false,
     lastCloudUpdateCheckMs: 0,
-    dialog: {kind: 'cloud-directory'} as ModalDialogState,
     availableCloudUpdates: new Map<string, CloudSharedList>(),
     bridge: {
       async cloudListsCall(action: string, payload?: Record<string, unknown>) {
@@ -343,6 +405,5 @@ test('checkCloudListUpdatesAction & applyRemoteCloudListToStoreAction detect and
 
   await applyRemoteCloudListToStoreAction(fakeStore, remoteV2, true, false);
   assert.equal(fakeStore.availableCloudUpdates.size, 0);
-  assert.equal(fakeStore.dialog.kind, 'none');
   assert.match(importedBlocklistUrl, /^sub1\|https:\/\/raw\.githubusercontent\.com\//);
 });

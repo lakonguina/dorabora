@@ -1081,18 +1081,29 @@ impl Store {
     }
 
     pub fn delete_list(&mut self, id: &str) {
+        self.delete_list_at(id, time::now_ms());
+    }
+
+    /// Deletes a custom rule list immediately when empty or when its effective unlock
+    /// wait time is 0; otherwise schedules deletion using the list's own wait time
+    /// (inherited from global delay when unset) so active rules stay locked until expiry.
+    pub fn delete_list_at(&mut self, id: &str, now_ms: i64) {
         if id == DEFAULT_LIST_ID {
             return;
         }
-        // Anti-bypass guard: refuse immediate deletion of a non-empty or stricter list
-        // while a non-zero reflection delay governs it.
         let list_key = ScheduleKeys::list(id);
         let has_members = !self.members_of(id).is_empty()
             || self.imported_domains.get(id).is_some_and(|d| !d.is_empty());
         let has_stricter_rules = self.effective_delay_min(id) > self.state.delay_minutes
             || self.state.windows.contains_key(&list_key)
             || self.state.quotas.contains_key(&list_key);
-        if self.effective_delay_min(id) > 0 && (has_members || has_stricter_rules) {
+        let delay_min = self.effective_delay_min(id);
+        if delay_min > 0 && (has_members || has_stricter_rules) {
+            if self.pending_import_removal_at(id).is_none() {
+                let eff = now_ms + delay_min * 60_000;
+                self.pending_mut()
+                    .add(PendingKind::RemoveImportedList, id, eff);
+            }
             return;
         }
         self.delete_list_unchecked(id);
@@ -1101,6 +1112,34 @@ impl Store {
     fn delete_list_unchecked(&mut self, id: &str) {
         if id == DEFAULT_LIST_ID {
             return;
+        }
+        let members = self.members_of(id);
+        for facet in members {
+            self.state.windows.remove(&facet);
+            self.state.quotas.remove(&facet);
+            self.state.rule_members.remove(&facet);
+            if let Some(pattern) = facet.strip_prefix("web:") {
+                self.state.blocked_web.remove(pattern);
+                if self.state.user_rules.contains(pattern) {
+                    self.purge_user_rule_object(pattern);
+                }
+                self.pending_mut().cancel(PendingKind::RemoveWeb, pattern);
+            } else if let Some(app_id) = facet.strip_prefix("app:") {
+                self.state.blocked_apps.remove(app_id);
+                self.state.install_blocked.remove(app_id);
+                self.pending_mut().cancel(PendingKind::UnblockApp, app_id);
+            } else if let Some(elem_id) = facet.strip_prefix("elem:") {
+                self.state.enabled_elements.remove(elem_id);
+                self.pending_mut()
+                    .cancel(PendingKind::DisableElement, elem_id);
+            } else if let Some(imp_id) = facet.strip_prefix("import:") {
+                if imp_id != id {
+                    self.delete_list_unchecked(imp_id);
+                }
+            }
+            self.state
+                .pending
+                .retain(|a| schedule_key_of(&a.payload) != facet);
         }
         let list_key = ScheduleKeys::list(id);
         self.state.rule_members.retain(|_, v| v != id);
