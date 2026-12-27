@@ -5,8 +5,10 @@ ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 EXT_DIR="${ROOT_DIR}/desktop/extension"
 ICONS_SRC_DIR="${ROOT_DIR}/desktop/chromium/icons"
 
-echo "==> Building shared Lit Material 3 UI..."
-"${ROOT_DIR}/scripts/build-ui.sh"
+if [ "${SKIP_UI_BUILD:-0}" != "1" ]; then
+  echo "==> Building shared Lit Material 3 UI..."
+  "${ROOT_DIR}/scripts/build-ui.sh"
+fi
 
 echo "==> Syncing UI bundle into desktop/extension/ui (stripping source maps from CRX)..."
 rm -rf "${EXT_DIR}/ui"

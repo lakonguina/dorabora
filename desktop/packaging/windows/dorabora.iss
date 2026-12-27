@@ -81,7 +81,7 @@ begin
   begin
     SuppressibleMsgBox(
       'Dorabora uninstallation is locked until your configured unlock wait time completes.' + #13#10 + #13#10 +
-      'Open Dorabora -> Blocking -> Account -> Uninstall Dorabora to start your countdown, then run uninstall once the timer reaches zero.',
+      'Open Dorabora -> Blocking -> Settings -> Uninstall Dorabora to start your countdown, then run uninstall once the timer reaches zero.',
       mbCriticalError,
       MB_OK,
       IDOK

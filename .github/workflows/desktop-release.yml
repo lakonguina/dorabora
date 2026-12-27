@@ -1,8 +1,8 @@
 name: desktop-release
 
-# Ultra-fast CI (~25s Ubuntu-only check) on normal branch pushes, and parallel
-# Pure Chromium packaging across Linux (.deb + .AppImage), macOS (arm64 + x64 .dmg),
-# and Windows (x64 Setup .exe + .zip) ONLY on release tags (v*, desktop-v*) or manual dispatch.
+# Fast CI on main pushes (parallel build-ui + check-rust, ~25s total), and
+# zero-redundancy multi-OS packaging (Linux, macOS, Windows) on release tags
+# or manual dispatch sharing a single prebuilt desktop UI artifact.
 on:
   workflow_dispatch:
     inputs:
@@ -15,7 +15,7 @@ on:
         required: false
         default: 'false'
   push:
-    branches: ['main', 'feat/*']
+    branches: ['main']
     paths:
       - 'Cargo.toml'
       - 'Cargo.lock'
@@ -39,18 +39,10 @@ env:
   CARGO_PROFILE_DEV_DEBUG: '0'
 
 jobs:
-  build-linux:
-    if: github.event.inputs.macos_only != 'true'
+  build-ui:
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v4
-
-      - name: Setup Rust toolchain
-        uses: dtolnay/rust-toolchain@stable
-        with:
-          components: rustfmt, clippy
-
-      - uses: Swatinem/rust-cache@v2
 
       - name: Setup pnpm
         uses: pnpm/action-setup@v4
@@ -77,25 +69,62 @@ jobs:
             fi
           done
 
-      - name: Parallel check of Rust fmt/clippy/tests and shared Lit UI tests/build
+      - name: Test and build shared Lit UI + cosmetics rules once
+        env:
+          VITE_SENTRY_DSN: ${{ secrets.SENTRY_DSN_DESKTOP }}
         run: |
-          (
-            cargo fmt --all -- --check
-            cargo clippy --workspace --all-targets -- -D warnings
-            cargo test --workspace
-          ) &
-          PID_RUST=$!
-          (
-            chmod +x scripts/build-ui.sh
-            pnpm --dir ui install --frozen-lockfile
-            ./scripts/build-ui.sh
-          ) &
-          PID_UI=$!
-          wait "${PID_RUST}"
-          wait "${PID_UI}"
+          chmod +x scripts/build-ui.sh
+          pnpm --dir ui install --frozen-lockfile
+          ./scripts/build-ui.sh
+          rm -f ui/dist/assets/*.map
+
+      - name: Upload desktop UI bundle for OS packagers
+        if: startsWith(github.ref, 'refs/tags/') || github.event_name == 'workflow_dispatch'
+        uses: actions/upload-artifact@v4
+        with:
+          name: desktop-ui-bundle
+          retention-days: 1
+          path: |
+            ui/dist
+            desktop/extension/cosmetics_rules.js
+
+  check-rust:
+    if: github.event_name == 'push' && !startsWith(github.ref, 'refs/tags/')
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Setup Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt, clippy
+
+      - uses: Swatinem/rust-cache@v2
+
+      - name: Run Rust fmt, clippy, and workspace tests
+        run: |
+          cargo fmt --all -- --check
+          cargo clippy --workspace --all-targets -- -D warnings
+          cargo test --workspace
+
+  build-linux:
+    needs: [build-ui]
+    if: (startsWith(github.ref, 'refs/tags/') || github.event_name == 'workflow_dispatch') && github.event.inputs.macos_only != 'true'
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Download prebuilt desktop UI bundle
+        uses: actions/download-artifact@v4
+        with:
+          name: desktop-ui-bundle
+
+      - name: Setup Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+
+      - uses: Swatinem/rust-cache@v2
 
       - name: Cache Pure Chromium Linux snapshot & AppImage tooling
-        if: startsWith(github.ref, 'refs/tags/') || github.event_name == 'workflow_dispatch'
         uses: actions/cache@v4
         with:
           path: |
@@ -104,12 +133,10 @@ jobs:
           key: pure-chromium-linux-v1
 
       - name: Build Pure Chromium .deb, .AppImage, and signed CRX3
-        if: startsWith(github.ref, 'refs/tags/') || github.event_name == 'workflow_dispatch'
         env:
           SENTRY_DSN_DAEMON: ${{ secrets.SENTRY_DSN_DAEMON }}
-          VITE_SENTRY_DSN: ${{ secrets.SENTRY_DSN_DESKTOP }}
           EXTENSION_SIGNING_PEM: ${{ secrets.EXTENSION_SIGNING_PEM }}
-          SKIP_UI_TESTS: '1'
+          SKIP_UI_BUILD: '1'
         run: |
           PEM_TMP=""
           cleanup_pem() {
@@ -127,7 +154,7 @@ jobs:
             echo "::error::Missing EXTENSION_SIGNING_PEM secret required for signed CRX3 release."
             exit 1
           fi
-          chmod +x scripts/build-desktop-packages.sh scripts/build-extension.sh scripts/build-ui.sh
+          chmod +x scripts/build-desktop-packages.sh scripts/build-extension.sh
           ./scripts/build-desktop-packages.sh
 
       - name: Upload Linux packages as workflow artifacts (manual dispatch)
@@ -153,10 +180,16 @@ jobs:
             desktop/release/updates.xml
 
   build-macos:
+    needs: [build-ui]
     if: startsWith(github.ref, 'refs/tags/') || github.event_name == 'workflow_dispatch'
     runs-on: macos-15-intel
     steps:
       - uses: actions/checkout@v4
+
+      - name: Download prebuilt desktop UI bundle
+        uses: actions/download-artifact@v4
+        with:
+          name: desktop-ui-bundle
 
       - name: Setup Rust toolchain (arm64 + x64)
         uses: dtolnay/rust-toolchain@stable
@@ -164,17 +197,6 @@ jobs:
           targets: aarch64-apple-darwin,x86_64-apple-darwin
 
       - uses: Swatinem/rust-cache@v2
-
-      - name: Setup pnpm
-        uses: pnpm/action-setup@v4
-        with:
-          version: 10
-
-      - uses: actions/setup-node@v4
-        with:
-          node-version: 24
-          cache: pnpm
-          cache-dependency-path: ui/pnpm-lock.yaml
 
       - name: Cache Pure Chromium macOS snapshots (arm64 + x64)
         uses: actions/cache@v4
@@ -185,80 +207,75 @@ jobs:
       - name: Build Pure Chromium macOS .dmg packages (arm64 & x64)
         env:
           SENTRY_DSN_DAEMON: ${{ secrets.SENTRY_DSN_DAEMON }}
-          VITE_SENTRY_DSN: ${{ secrets.SENTRY_DSN_DESKTOP }}
-          SKIP_UI_TESTS: '1'
+          SKIP_UI_BUILD: '1'
         run: |
-          pnpm --dir ui install --frozen-lockfile
-          chmod +x scripts/build-macos-packages.sh scripts/build-extension.sh scripts/build-ui.sh
+          chmod +x scripts/build-macos-packages.sh scripts/build-extension.sh
           ./scripts/build-macos-packages.sh
 
       - name: Smoke-test macOS .dmg, codesign, daemon IPC, exempt proxy, and Native Messaging
         run: |
+          HOST_ARCH="$( [ "$(uname -m)" = "arm64" ] && echo arm64 || echo x64 )"
+          TEST_DIR="${RUNNER_TEMP}/dora-smoke"
+          mkdir -p "${TEST_DIR}"
+
           for arch in arm64 x64; do
             ARCH_DMG="$(ls desktop/release/*_macos_${arch}.dmg | head -n 1)"
-            CHK_MNT="${RUNNER_TEMP}/dora-chk-${arch}"
-            mkdir -p "${CHK_MNT}"
-            hdiutil attach "${ARCH_DMG}" -nobrowse -readonly -mountpoint "${CHK_MNT}" -quiet
-            codesign --verify --verbose=2 "${CHK_MNT}/Dorabora.app/Contents/Resources/bin/dorabora_daemon"
-            codesign --verify --verbose=2 "${CHK_MNT}/Dorabora.app/Contents/Resources/bin/dorabora_nmh"
-            codesign --verify --verbose=2 "${CHK_MNT}/Dorabora.app"
-            test -x "${CHK_MNT}/Dorabora.app/Contents/Resources/Chromium.app/Contents/MacOS/Chromium"
-            test -f "${CHK_MNT}/Dorabora.app/Contents/Resources/extension/cosmetics_rules.js"
-            hdiutil detach "${CHK_MNT}" -quiet
+            MNT_DIR="${RUNNER_TEMP}/dora-mnt-${arch}"
+            mkdir -p "${MNT_DIR}"
+            hdiutil attach "${ARCH_DMG}" -nobrowse -readonly -mountpoint "${MNT_DIR}" -quiet
+            APP_BUNDLE="${MNT_DIR}/Dorabora.app"
+            codesign --verify --verbose=2 "${APP_BUNDLE}/Contents/Resources/bin/dorabora_daemon"
+            codesign --verify --verbose=2 "${APP_BUNDLE}/Contents/Resources/bin/dorabora_nmh"
+            codesign --verify --verbose=2 "${APP_BUNDLE}"
+            test -x "${APP_BUNDLE}/Contents/Resources/Chromium.app/Contents/MacOS/Chromium"
+            test -f "${APP_BUNDLE}/Contents/Resources/extension/cosmetics_rules.js"
+
+            if [ "${arch}" = "${HOST_ARCH}" ]; then
+              DORABORA_DRY_RUN=0 \
+              DORABORA_PROXY_LISTEN=127.0.0.1:0 \
+              DORABORA_STATE_PATH="${TEST_DIR}/state.json" \
+              DORABORA_SOCKET_PATH="${TEST_DIR}/daemon.sock" \
+              DORABORA_HOSTS_PATH="${TEST_DIR}/hosts" \
+                "${APP_BUNDLE}/Contents/Resources/bin/dorabora_daemon" >"${TEST_DIR}/daemon.log" 2>&1 &
+              DAEMON_PID=$!
+
+              for _ in $(seq 1 50); do
+                [ -S "${TEST_DIR}/daemon.sock" ] && break
+                sleep 0.1
+              done
+              if [ ! -S "${TEST_DIR}/daemon.sock" ]; then
+                cat "${TEST_DIR}/daemon.log" >&2 || true
+                kill "${DAEMON_PID}" >/dev/null 2>&1 || true
+                hdiutil detach "${MNT_DIR}" -quiet >/dev/null 2>&1 || true
+                exit 1
+              fi
+
+              python3 - "${APP_BUNDLE}/Contents/Resources/bin/dorabora_nmh" "${TEST_DIR}/daemon.sock" <<'PY'
+              import json, os, struct, subprocess, sys
+              nmh, sock = sys.argv[1], sys.argv[2]
+              env = dict(os.environ, DORABORA_SOCKET_PATH=sock)
+              def call_nmh(payload):
+                  raw = json.dumps(payload).encode("utf-8")
+                  frame = struct.pack("<I", len(raw)) + raw
+                  p = subprocess.run([nmh], input=frame, stdout=subprocess.PIPE, stderr=subprocess.PIPE, env=env, check=True, timeout=15)
+                  (resp_len,) = struct.unpack("<I", p.stdout[:4])
+                  return json.loads(p.stdout[4:4 + resp_len].decode("utf-8"))
+
+              snap = call_nmh({"op": "get_snapshot"})
+              assert snap["status"] == "snapshot", snap
+              proxy = call_nmh({"op": "get_proxy_info"})
+              assert proxy["status"] == "proxy_info" and str(proxy.get("proxy_url", "")).startswith("http://127.0.0.1:"), proxy
+              host_info = call_nmh({"nmh_op": "nmh_host_info"})
+              assert host_info.get("osPlatform") == "macos", host_info
+              apps = call_nmh({"nmh_op": "nmh_installed_apps"})
+              assert isinstance(apps.get("apps"), list) and len(apps["apps"]) > 0, apps
+              print("macOS E2E smoke test passed:", proxy["proxy_url"], "apps:", len(apps["apps"]))
+              PY
+              kill "${DAEMON_PID}" >/dev/null 2>&1 || true
+              wait "${DAEMON_PID}" 2>/dev/null || true
+            fi
+            hdiutil detach "${MNT_DIR}" -quiet
           done
-
-          HOST_ARCH="$( [ "$(uname -m)" = "arm64" ] && echo arm64 || echo x64 )"
-          DMG_FILE="$(ls desktop/release/*_macos_${HOST_ARCH}.dmg | head -n 1)"
-          MNT_DIR="${RUNNER_TEMP}/dora-mnt"
-          TEST_DIR="${RUNNER_TEMP}/dora-smoke"
-          mkdir -p "${MNT_DIR}" "${TEST_DIR}"
-          hdiutil attach "${DMG_FILE}" -nobrowse -readonly -mountpoint "${MNT_DIR}" -quiet
-          trap 'hdiutil detach "${MNT_DIR}" -quiet >/dev/null 2>&1 || true' EXIT
-
-          APP_BUNDLE="${MNT_DIR}/Dorabora.app"
-
-          DORABORA_DRY_RUN=0 \
-          DORABORA_PROXY_LISTEN=127.0.0.1:0 \
-          DORABORA_STATE_PATH="${TEST_DIR}/state.json" \
-          DORABORA_SOCKET_PATH="${TEST_DIR}/daemon.sock" \
-          DORABORA_HOSTS_PATH="${TEST_DIR}/hosts" \
-            "${APP_BUNDLE}/Contents/Resources/bin/dorabora_daemon" >"${TEST_DIR}/daemon.log" 2>&1 &
-          DAEMON_PID=$!
-          trap 'kill "${DAEMON_PID}" >/dev/null 2>&1 || true; hdiutil detach "${MNT_DIR}" -quiet >/dev/null 2>&1 || true' EXIT
-
-          for _ in $(seq 1 50); do
-            [ -S "${TEST_DIR}/daemon.sock" ] && break
-            sleep 0.1
-          done
-          if [ ! -S "${TEST_DIR}/daemon.sock" ]; then
-            cat "${TEST_DIR}/daemon.log" >&2 || true
-            exit 1
-          fi
-
-          python3 - "${APP_BUNDLE}/Contents/Resources/bin/dorabora_nmh" "${TEST_DIR}/daemon.sock" <<'PY'
-          import json, os, struct, subprocess, sys
-          nmh, sock = sys.argv[1], sys.argv[2]
-          env = dict(os.environ, DORABORA_SOCKET_PATH=sock)
-          def call_nmh(payload):
-              raw = json.dumps(payload).encode("utf-8")
-              frame = struct.pack("<I", len(raw)) + raw
-              p = subprocess.run([nmh], input=frame, stdout=subprocess.PIPE, stderr=subprocess.PIPE, env=env, check=True, timeout=15)
-              (resp_len,) = struct.unpack("<I", p.stdout[:4])
-              return json.loads(p.stdout[4:4 + resp_len].decode("utf-8"))
-
-          snap = call_nmh({"op": "get_snapshot"})
-          assert snap["status"] == "snapshot", snap
-          proxy = call_nmh({"op": "get_proxy_info"})
-          assert proxy["status"] == "proxy_info" and str(proxy.get("proxy_url", "")).startswith("http://127.0.0.1:"), proxy
-          host_info = call_nmh({"nmh_op": "nmh_host_info"})
-          assert host_info.get("osPlatform") == "macos", host_info
-          apps = call_nmh({"nmh_op": "nmh_installed_apps"})
-          assert isinstance(apps.get("apps"), list) and len(apps["apps"]) > 0, apps
-          print("macOS E2E smoke test passed:", proxy["proxy_url"], "apps:", len(apps["apps"]))
-          PY
-          kill "${DAEMON_PID}" >/dev/null 2>&1 || true
-          wait "${DAEMON_PID}" 2>/dev/null || true
-          hdiutil detach "${MNT_DIR}" -quiet >/dev/null 2>&1 || true
 
       - name: Upload macOS packages as workflow artifacts (manual dispatch)
         if: github.event_name == 'workflow_dispatch'
@@ -276,26 +293,21 @@ jobs:
           files: desktop/release/*_macos_*.dmg
 
   build-windows:
+    needs: [build-ui]
     if: (startsWith(github.ref, 'refs/tags/') || github.event_name == 'workflow_dispatch') && github.event.inputs.macos_only != 'true'
     runs-on: windows-latest
     steps:
       - uses: actions/checkout@v4
 
+      - name: Download prebuilt desktop UI bundle
+        uses: actions/download-artifact@v4
+        with:
+          name: desktop-ui-bundle
+
       - name: Setup Rust toolchain
         uses: dtolnay/rust-toolchain@stable
 
       - uses: Swatinem/rust-cache@v2
-
-      - name: Setup pnpm
-        uses: pnpm/action-setup@v4
-        with:
-          version: 10
-
-      - uses: actions/setup-node@v4
-        with:
-          node-version: 24
-          cache: pnpm
-          cache-dependency-path: ui/pnpm-lock.yaml
 
       - name: Cache Pure Chromium Windows x64 snapshot
         uses: actions/cache@v4
@@ -303,11 +315,11 @@ jobs:
           path: ~/.cache/dorabora/chromium-win
           key: pure-chromium-win64-v1
 
-      - name: Build Pure Chromium Windows Setup .exe & portable .zip
+      - name: Build Pure Chromium Windows Setup .exe
         shell: pwsh
         env:
           SENTRY_DSN_DAEMON: ${{ secrets.SENTRY_DSN_DAEMON }}
-          VITE_SENTRY_DSN: ${{ secrets.SENTRY_DSN_DESKTOP }}
+          SKIP_UI_BUILD: '1'
         run: ./scripts/build-windows-package.ps1
 
       - name: Smoke-test Windows Setup .exe, SYSTEM Scheduled Tasks, ACLs, TCP IPC, exempt proxy, and NMH
@@ -423,15 +435,11 @@ jobs:
         uses: actions/upload-artifact@v4
         with:
           name: dorabora-windows-x86_64
-          path: |
-            desktop/release/Dorabora_Setup_*_windows_x64.exe
-            desktop/release/Dorabora_*_windows_x64.zip
+          path: desktop/release/Dorabora_Setup_*_windows_x64.exe
 
       - name: Attach Windows packages to GitHub Release
         if: startsWith(github.ref, 'refs/tags/v') || startsWith(github.ref, 'refs/tags/desktop-v')
         uses: softprops/action-gh-release@v2
         with:
           prerelease: ${{ contains(github.ref_name, '-rc') || contains(github.ref_name, '-beta') }}
-          files: |
-            desktop/release/Dorabora_Setup_*_windows_x64.exe
-            desktop/release/Dorabora_*_windows_x64.zip
+          files: desktop/release/Dorabora_Setup_*_windows_x64.exe

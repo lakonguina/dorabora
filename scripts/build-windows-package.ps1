@@ -28,20 +28,22 @@ if (-not (Test-Path (Join-Path $ChromeSrc 'chrome.exe'))) {
 Write-Host '==> Building Rust release binaries (dorabora_daemon, dorabora_nmh, dorabora_launcher)...'
 cargo build --release --manifest-path (Join-Path $RootDir 'Cargo.toml') -p dorabora_daemon --bins
 
-Write-Host '==> Building shared Lit Material 3 UI & MV3 extension...'
-Push-Location (Join-Path $RootDir 'ui')
-pnpm install --frozen-lockfile
-pnpm run build
-if ($LASTEXITCODE -ne 0) {
-  throw "UI build failed with exit code $LASTEXITCODE"
-}
-Pop-Location
-Get-ChildItem -Path (Join-Path $RootDir 'ui\dist') -Recurse -Filter '*.map' -ErrorAction SilentlyContinue | Remove-Item -Force
+if ($env:SKIP_UI_BUILD -ne '1') {
+  Write-Host '==> Building shared Lit Material 3 UI & MV3 extension...'
+  Push-Location (Join-Path $RootDir 'ui')
+  pnpm install --frozen-lockfile
+  pnpm run build
+  if ($LASTEXITCODE -ne 0) {
+    throw "UI build failed with exit code $LASTEXITCODE"
+  }
+  Pop-Location
+  Get-ChildItem -Path (Join-Path $RootDir 'ui\dist') -Recurse -Filter '*.map' -ErrorAction SilentlyContinue | Remove-Item -Force
 
-Write-Host '==> Compiling shared WebExtension cosmetics rules...'
-python (Join-Path $RootDir 'scripts\compile-cosmetics.py')
-if ($LASTEXITCODE -ne 0) {
-  throw "compile-cosmetics.py failed with exit code $LASTEXITCODE"
+  Write-Host '==> Compiling shared WebExtension cosmetics rules...'
+  python (Join-Path $RootDir 'scripts\compile-cosmetics.py')
+  if ($LASTEXITCODE -ne 0) {
+    throw "compile-cosmetics.py failed with exit code $LASTEXITCODE"
+  }
 }
 
 $ExtDir = Join-Path $RootDir 'desktop\extension'
@@ -167,10 +169,6 @@ if (Test-Path $DataDir) {
   Remove-Item -Recurse -Force $DataDir -ErrorAction SilentlyContinue
 }
 '@ | Set-Content -Path (Join-Path $StageDir 'uninstall-service.ps1') -Encoding UTF8
-
-  Write-Host '==> Compressing portable Dorabora Windows .zip...'
-  $ZipOut = Join-Path $OutDir "Dorabora_${Version}_windows_x64.zip"
-  Compress-Archive -Path "$StageDir\*" -DestinationPath $ZipOut -CompressionLevel Optimal -Force
 
   $Iscc = 'C:\Program Files (x86)\Inno Setup 6\ISCC.exe'
   if (-not (Test-Path $Iscc)) {

@@ -277,7 +277,7 @@ LAUNCHER
     -volname "Dorabora" \
     -srcfolder "${stage_dir}" \
     -ov \
-    -format UDZO \
+    -format ULFO \
     "${OUT_DIR}/Dorabora_${VERSION}_macos_${arch_tag}.dmg"
 }
 

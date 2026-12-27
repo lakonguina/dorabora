@@ -130,3 +130,9 @@ jobs:
         uses: softprops/action-gh-release@v2
         with:
           files: app/build/outputs/apk/release/app-release.apk
+
+  desktop:
+    uses: ./.github/workflows/desktop-release.yml
+    secrets: inherit
+    permissions:
+      contents: write
