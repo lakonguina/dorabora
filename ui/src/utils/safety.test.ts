@@ -142,7 +142,7 @@ test('website and filter categories resolve cleanly and match search queries', (
     rule_lists: [
       {
         id: 'imp1',
-        name: 'No porn (Global mega-list)',
+        name: 'Adult & NSFW sites (Global list)',
         is_default: false,
         source_url: 'https://nsfw.oisd.nl/domainswild2',
       },

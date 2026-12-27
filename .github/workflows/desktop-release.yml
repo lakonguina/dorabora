@@ -124,15 +124,13 @@ jobs:
 
       - uses: Swatinem/rust-cache@v2
 
-      - name: Cache Pure Chromium Linux snapshot & AppImage tooling
+      - name: Cache AppImage tooling
         uses: actions/cache@v4
         with:
-          path: |
-            ~/.cache/dorabora/chromium-linux
-            ~/.cache/dorabora/tools
-          key: pure-chromium-linux-v1
+          path: ~/.cache/dorabora/tools
+          key: dorabora-appimagetool-v1
 
-      - name: Build Pure Chromium .deb, .AppImage, and signed CRX3
+      - name: Build lightweight .deb, .AppImage, and signed CRX3
         env:
           SENTRY_DSN_DAEMON: ${{ secrets.SENTRY_DSN_DAEMON }}
           EXTENSION_SIGNING_PEM: ${{ secrets.EXTENSION_SIGNING_PEM }}
@@ -198,13 +196,7 @@ jobs:
 
       - uses: Swatinem/rust-cache@v2
 
-      - name: Cache Pure Chromium macOS snapshots (arm64 + x64)
-        uses: actions/cache@v4
-        with:
-          path: ~/.cache/dorabora/chromium-macos
-          key: pure-chromium-macos-v1
-
-      - name: Build Pure Chromium macOS .dmg packages (arm64 & x64)
+      - name: Build lightweight macOS .dmg packages (arm64 & x64)
         env:
           SENTRY_DSN_DAEMON: ${{ secrets.SENTRY_DSN_DAEMON }}
           SKIP_UI_BUILD: '1'
@@ -227,7 +219,7 @@ jobs:
             codesign --verify --verbose=2 "${APP_BUNDLE}/Contents/Resources/bin/dorabora_daemon"
             codesign --verify --verbose=2 "${APP_BUNDLE}/Contents/Resources/bin/dorabora_nmh"
             codesign --verify --verbose=2 "${APP_BUNDLE}"
-            test -x "${APP_BUNDLE}/Contents/Resources/Chromium.app/Contents/MacOS/Chromium"
+            test -f "${APP_BUNDLE}/Contents/Resources/dorabora-browser-policy.plist"
             test -f "${APP_BUNDLE}/Contents/Resources/extension/cosmetics_rules.js"
 
             if [ "${arch}" = "${HOST_ARCH}" ]; then
@@ -309,13 +301,7 @@ jobs:
 
       - uses: Swatinem/rust-cache@v2
 
-      - name: Cache Pure Chromium Windows x64 snapshot
-        uses: actions/cache@v4
-        with:
-          path: ~/.cache/dorabora/chromium-win
-          key: pure-chromium-win64-v1
-
-      - name: Build Pure Chromium Windows Setup .exe
+      - name: Build lightweight Windows Setup .exe
         shell: pwsh
         env:
           SENTRY_DSN_DAEMON: ${{ secrets.SENTRY_DSN_DAEMON }}
@@ -349,7 +335,7 @@ jobs:
 
           Write-Host '==> [2/5] Verifying installed binaries, Scheduled Tasks, & HKLM NativeMessagingHosts...'
           $InstallDir = Join-Path $env:ProgramFiles 'Dorabora'
-          foreach ($Rel in @('Dorabora.exe', 'dorabora_daemon.exe', 'dorabora_nmh.exe', 'com.dorabora.daemon.json', 'chromium\chrome.exe', 'resources\extension\cosmetics_rules.js')) {
+          foreach ($Rel in @('Dorabora.exe', 'dorabora_daemon.exe', 'dorabora_nmh.exe', 'com.dorabora.daemon.json', 'resources\extension\cosmetics_rules.js')) {
             $P = Join-Path $InstallDir $Rel
             if (-not (Test-Path $P)) { throw "Missing installed file: $P" }
           }
@@ -360,8 +346,15 @@ jobs:
 
           $RegVal = (Get-ItemProperty -Path 'HKLM:\SOFTWARE\Chromium\NativeMessagingHosts\com.dorabora.daemon').'(default)'
           if (-not (Test-Path $RegVal)) { throw "Invalid NMH registry manifest path: $RegVal" }
-          $ForceExt = (Get-ItemProperty -Path 'HKLM:\SOFTWARE\Policies\Chromium\ExtensionInstallForcelist').'1'
-          if ($ForceExt -notlike 'oclcgaodkiogpemoldgomamcodpjjaap;*') { throw "Missing Chromium ExtensionInstallForcelist policy: $ForceExt" }
+          foreach ($PolPath in @(
+            'HKLM:\SOFTWARE\Policies\Google\Chrome\ExtensionInstallForcelist',
+            'HKLM:\SOFTWARE\Policies\Chromium\ExtensionInstallForcelist',
+            'HKLM:\SOFTWARE\Policies\BraveSoftware\Brave\ExtensionInstallForcelist',
+            'HKLM:\SOFTWARE\Policies\Microsoft\Edge\ExtensionInstallForcelist'
+          )) {
+            $ForceExt = (Get-ItemProperty -Path $PolPath).'1'
+            if ($ForceExt -notlike 'oclcgaodkiogpemoldgomamcodpjjaap;*') { throw "Missing ExtensionInstallForcelist policy at ${PolPath}: $ForceExt" }
+          }
 
           Write-Host '==> [3/5] Waiting up to 15s for SYSTEM dorabora_daemon.exe on 127.0.0.1:43829...'
           $Ready = $false

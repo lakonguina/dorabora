@@ -30,7 +30,6 @@ import { appPageUrl, fetchBoundedText, sendDaemonRpc } from './daemon_rpc.js';
 
 const TICK_ALARM = 'dorabora_tick_alarm';
 const CLOUD_SYNC_ALARM = 'dorabora_cloud_sync_alarm';
-const replacedStartupTabIds = new Set();
 
 function isControlSpaceUrl(url) {
   const extPrefix = chrome.runtime.getURL('ui/index.html');
@@ -78,95 +77,12 @@ async function openOrFocusDoraboraSpace(space, senderTab) {
   }
 }
 
-function isStartupBlankOrNativeNewTab(url) {
-  if (!url) return false;
-  return (
-    url === 'about:blank' ||
-    url === 'chrome://newtab/' ||
-    url === 'chrome://newtab' ||
-    url.startsWith('chrome://new-tab-page')
-  );
-}
-
-async function replaceWithDoraboraNewTab(tab) {
-  if (!tab?.id || replacedStartupTabIds.has(tab.id)) return;
-  replacedStartupTabIds.add(tab.id);
-  try {
-    const created = await chrome.tabs.create({
-      windowId: tab.windowId,
-      index: tab.index,
-      url: 'chrome://newtab/',
-      active: tab.active,
-    });
-    if (created?.id) {
-      await chrome.tabs.remove(tab.id).catch(() => {});
-    }
-  } catch {
-    replacedStartupTabIds.delete(tab.id);
-  }
-}
-
-async function upgradeDefaultNewTabs() {
-  try {
-    let extTabIds = new Set();
-    if (typeof chrome.runtime.getContexts === 'function') {
-      const contexts = await chrome.runtime.getContexts({
-        contextTypes: ['TAB'],
-      });
-      extTabIds = new Set(
-        contexts
-          .map((c) => c.tabId)
-          .filter((id) => typeof id === 'number' && id >= 0),
-      );
-    }
-    const tabs = await chrome.tabs.query({});
-    for (const tab of tabs) {
-      if (
-        !tab.id ||
-        extTabIds.has(tab.id) ||
-        replacedStartupTabIds.has(tab.id)
-      ) {
-        continue;
-      }
-      if (
-        isStartupBlankOrNativeNewTab(tab.url) ||
-        isStartupBlankOrNativeNewTab(tab.pendingUrl)
-      ) {
-        await replaceWithDoraboraNewTab(tab);
-      }
-    }
-  } catch {}
-}
-
-function scheduleStartupNewTabUpgrade() {
-  void upgradeDefaultNewTabs();
-  setTimeout(() => void upgradeDefaultNewTabs(), 150);
-  setTimeout(() => void upgradeDefaultNewTabs(), 500);
-  setTimeout(() => void upgradeDefaultNewTabs(), 1200);
-  setTimeout(() => void upgradeDefaultNewTabs(), 2500);
-}
-
 async function bootstrapAlarmsAndState() {
   await chrome.alarms.create(TICK_ALARM, { periodInMinutes: 0.25 });
   await chrome.alarms.create(CLOUD_SYNC_ALARM, { periodInMinutes: 15 });
-  scheduleStartupNewTabUpgrade();
   await pushTelemetryConfigToDaemon().catch(() => {});
   await syncAllFromDaemon();
 }
-
-chrome.windows.onCreated.addListener(() => {
-  scheduleStartupNewTabUpgrade();
-});
-
-chrome.tabs.onCreated.addListener(async (tab) => {
-  if (
-    tab.id &&
-    (tab.pendingUrl?.startsWith('chrome://new-tab-page') ||
-      tab.url?.startsWith('chrome://new-tab-page'))
-  ) {
-    await replaceWithDoraboraNewTab(tab);
-  }
-});
 
 chrome.runtime.onInstalled.addListener(async () => {
   await bootstrapAlarmsAndState();
@@ -194,11 +110,7 @@ chrome.webNavigation.onBeforeNavigate.addListener(async (details) => {
   await enforceTabUrlCheck(details.tabId, details.url);
 });
 
-chrome.tabs.onUpdated.addListener(async (tabId, changeInfo, tab) => {
-  if (changeInfo.url && changeInfo.url.startsWith('chrome://new-tab-page')) {
-    await replaceWithDoraboraNewTab(tab);
-    return;
-  }
+chrome.tabs.onUpdated.addListener(async (tabId, changeInfo) => {
   if (changeInfo.url) {
     await enforceTabUrlCheck(tabId, changeInfo.url);
   }
@@ -276,7 +188,7 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
         isDev: Boolean(resp?.isDev),
         enforcementActive: Boolean(resp?.enforcementActive),
         enforcementSummary:
-          resp?.enforcementSummary || 'Pure Chromium + dorabora_daemon',
+          resp?.enforcementSummary || 'System daemon + managed browser extension',
         chromeExtension: true,
       });
       return;

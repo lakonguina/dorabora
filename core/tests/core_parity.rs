@@ -788,7 +788,7 @@ fn suffix_match_covers_subdomains_only() {
 #[test]
 fn imported_list_blocks_domains_and_subdomains() {
     let mut s = Store::new();
-    let id = s.create_list("No porn", Some("https://example/hosts".into()));
+    let id = s.create_list("Adult & NSFW", Some("https://example/hosts".into()));
     s.set_import_domains(&id, ["bad.com".to_string(), "evil.net".to_string()]);
     assert!(s.is_domain_import_blocked("bad.com"));
     assert!(s.is_domain_import_blocked("www.bad.com"));
@@ -799,7 +799,7 @@ fn imported_list_blocks_domains_and_subdomains() {
 #[test]
 fn removing_imported_list_clears_domains() {
     let mut s = Store::new();
-    let id = s.create_list("No porn", Some("https://example/hosts".into()));
+    let id = s.create_list("Adult & NSFW", Some("https://example/hosts".into()));
     s.set_import_domains(&id, ["bad.com".to_string()]);
     assert!(s.is_domain_import_blocked("bad.com"));
     s.delete_list(&id);
@@ -810,7 +810,7 @@ fn removing_imported_list_clears_domains() {
 #[test]
 fn removing_imported_list_with_no_delay_is_immediate() {
     let mut s = Store::new();
-    let id = s.create_list("No porn", Some("https://example/hosts".into()));
+    let id = s.create_list("Adult & NSFW", Some("https://example/hosts".into()));
     s.set_import_domains(&id, ["bad.com".to_string()]);
     s.remove_imported_list(&id);
     assert!(!s.is_domain_import_blocked("bad.com"));
@@ -822,7 +822,7 @@ fn removing_imported_list_with_no_delay_is_immediate() {
 fn removing_imported_list_defers_under_reflection_delay() {
     let mut s = Store::new();
     s.request_delay(60);
-    let id = s.create_list("No porn", Some("https://example/hosts".into()));
+    let id = s.create_list("Adult & NSFW", Some("https://example/hosts".into()));
     s.set_import_domains(&id, ["bad.com".to_string()]);
     s.remove_imported_list(&id);
     assert!(s.is_domain_import_blocked("bad.com"));
@@ -979,12 +979,14 @@ fn every_service_and_filter_has_category_and_x_reddit_nsfw_filters_compile() {
 }
 
 #[test]
-fn sidecar_persistence_migrates_legacy_porn_url_and_shares_zero_copy_firewall_arc() {
+fn sidecar_persistence_migrates_legacy_adult_url_and_shares_zero_copy_firewall_arc() {
     let dir = std::env::temp_dir().join(format!("dorabora_sidecar_test_{}", time::now_ms()));
     std::fs::create_dir_all(&dir).unwrap();
     let path = dir.join("state.json");
 
-    // Simulate legacy state.json with StevenBlack porn URL and inline imported_domains.
+    // Simulate legacy state.json with old StevenBlack adult URL and inline imported_domains.
+    let legacy_url =
+        "https://raw.githubusercontent.com/StevenBlack/hosts/master/alternates/adult-only/hosts";
     let legacy_json = serde_json::json!({
         "schema_version": 1,
         "delay_minutes": 15,
@@ -996,17 +998,17 @@ fn sidecar_persistence_migrates_legacy_porn_url_and_shares_zero_copy_firewall_ar
                 "source_url": null
             },
             {
-                "id": "l_porn",
-                "name": "No porn",
+                "id": "l_adult",
+                "name": "No adult",
                 "is_default": false,
-                "source_url": dorabora_core::LEGACY_STEVENBLACK_PORN_URL
+                "source_url": legacy_url
             }
         ],
         "imported_domains": {
-            "l_porn": ["local-porn.fr", "adult-cams.de"]
+            "l_adult": ["local-adult.fr", "adult-cams.de"]
         },
         "imported_last_refresh": {
-            "l_porn": 123456789
+            "l_adult": 123456789
         }
     });
     std::fs::write(&path, serde_json::to_string(&legacy_json).unwrap()).unwrap();
@@ -1015,22 +1017,22 @@ fn sidecar_persistence_migrates_legacy_porn_url_and_shares_zero_copy_firewall_ar
     let upgraded_list = store
         .rule_lists()
         .into_iter()
-        .find(|l| l.id == "l_porn")
-        .expect("l_porn list exists");
+        .find(|l| l.id == "l_adult")
+        .expect("l_adult list exists");
     assert_eq!(
         upgraded_list.source_url.as_deref(),
-        Some(dorabora_core::PORN_MEGALIST_PRIMARY_URL)
+        Some(dorabora_core::ADULT_MEGALIST_PRIMARY_URL)
     );
     assert_eq!(
-        store.last_import_refresh("l_porn"),
+        store.last_import_refresh("l_adult"),
         0,
         "refresh stamp cleared so 24h refresher immediately upgrades to global mega-list"
     );
     assert_eq!(
-        dorabora_core::expand_blocklist_sources(dorabora_core::PORN_MEGALIST_PRIMARY_URL).len(),
+        dorabora_core::expand_blocklist_sources(dorabora_core::ADULT_MEGALIST_PRIMARY_URL).len(),
         3
     );
-    assert!(store.is_domain_import_blocked("sub.local-porn.fr"));
+    assert!(store.is_domain_import_blocked("sub.local-adult.fr"));
 
     let plan1 = store.reconcile_at(10_000, 600, 20261226);
     let plan2 = store.reconcile_at(15_000, 600, 20261226);
@@ -1040,16 +1042,16 @@ fn sidecar_persistence_migrates_legacy_porn_url_and_shares_zero_copy_firewall_ar
     );
 
     store.save_to_file(&path).expect("save sidecar state");
-    assert!(dir.join("imported/l_porn.txt").is_file());
+    assert!(dir.join("imported/l_adult.txt").is_file());
     let saved_json = std::fs::read_to_string(&path).unwrap();
     assert!(
-        !saved_json.contains("local-porn.fr"),
+        !saved_json.contains("local-adult.fr"),
         "state.json must stay compact without inline imported domains"
     );
 
     let mut reloaded = Store::load_from_file(&path).expect("reload from sidecar");
     assert!(reloaded.is_domain_import_blocked("www.adult-cams.de"));
-    assert_eq!(reloaded.import_count("l_porn"), 2);
+    assert_eq!(reloaded.import_count("l_adult"), 2);
 
     let _ = std::fs::remove_dir_all(&dir);
 }

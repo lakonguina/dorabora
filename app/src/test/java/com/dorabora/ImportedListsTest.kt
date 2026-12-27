@@ -39,7 +39,7 @@ class ImportedListsTest {
 
     @Test fun imported_list_blocks_its_domains_and_subdomains() {
         val s = store()
-        val id = s.createList("No porn", "https://example/hosts")
+        val id = s.createList("Adult & NSFW", "https://example/hosts")
         s.setImportDomains(id, setOf("bad.com", "evil.net"))
         assertTrue(s.isDomainImportBlocked("bad.com"))
         assertTrue(s.isDomainImportBlocked("www.bad.com"))
@@ -49,7 +49,7 @@ class ImportedListsTest {
 
     @Test fun removing_an_imported_list_clears_its_domains() {
         val s = store()
-        val id = s.createList("No porn", "https://example/hosts")
+        val id = s.createList("Adult & NSFW", "https://example/hosts")
         s.setImportDomains(id, setOf("bad.com"))
         assertTrue(s.isDomainImportBlocked("bad.com"))
         s.deleteList(id)
@@ -59,7 +59,7 @@ class ImportedListsTest {
 
     @Test fun removing_an_imported_list_with_no_delay_is_immediate() {
         val s = store()
-        val id = s.createList("No porn", "https://example/hosts")
+        val id = s.createList("Adult & NSFW", "https://example/hosts")
         s.setImportDomains(id, setOf("bad.com"))
         s.removeImportedList(id)
         assertFalse(s.isDomainImportBlocked("bad.com"))
@@ -70,7 +70,7 @@ class ImportedListsTest {
     @Test fun removing_an_imported_list_defers_under_the_reflection_delay() {
         val s = store()
         s.requestDelay(60) // 1 h reflection delay
-        val id = s.createList("No porn", "https://example/hosts")
+        val id = s.createList("Adult & NSFW", "https://example/hosts")
         s.setImportDomains(id, setOf("bad.com"))
         s.removeImportedList(id)
         // Loosening is deferred: the list keeps blocking until the pending removal matures.

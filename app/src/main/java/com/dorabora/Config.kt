@@ -17,7 +17,7 @@ object Config {
      * (`0.0.0.0 domain`) or a plain domain-per-line list both parse. Any other URL works too.
      */
     val blocklistPresets: List<Pair<String, String>> = listOf(
-        "No porn (Global mega-list)" to "https://nsfw.oisd.nl/domainswild2",
+        "Adult & NSFW sites (Global list)" to "https://nsfw.oisd.nl/domainswild2",
         "No gambling (Global mega-list)" to "https://raw.githubusercontent.com/hagezi/dns-blocklists/main/wildcard/gambling-onlydomains.txt",
         "No social" to "https://raw.githubusercontent.com/StevenBlack/hosts/master/alternates/social-only/hosts",
     )

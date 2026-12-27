@@ -14,9 +14,6 @@ echo "==> Syncing UI bundle into desktop/extension/ui (stripping source maps fro
 rm -rf "${EXT_DIR}/ui"
 cp -r "${ROOT_DIR}/ui/dist" "${EXT_DIR}/ui"
 rm -f "${EXT_DIR}/ui/assets/"*.map
-# Dedicated New Tab entry point so Chromium's extension-NTP matcher never matches
-# Blocking / Activity / Account (`ui/index.html#blocking`).
-cp "${EXT_DIR}/ui/index.html" "${EXT_DIR}/ui/newtab.html"
 
 echo "==> Syncing 16x16, 48x48, 128x128 extension icons..."
 mkdir -p "${EXT_DIR}/icons"
@@ -42,7 +39,10 @@ ext_dir = pathlib.Path(sys.argv[1])
 zip_path = pathlib.Path(sys.argv[2])
 files = sorted(
     p for p in ext_dir.rglob("*")
-    if p.is_file() and not p.name.endswith(".test.mjs") and not p.name.startswith(".")
+    if p.is_file()
+    and not p.name.endswith(".test.mjs")
+    and p.name != "floating_nav_content.js"
+    and not p.name.startswith(".")
 )
 with zipfile.ZipFile(zip_path, "w", compression=zipfile.ZIP_DEFLATED, compresslevel=9) as zf:
     for f in files:
@@ -126,4 +126,4 @@ elif [ "${DORABORA_REQUIRE_CRX:-0}" = "1" ]; then
   exit 1
 fi
 
-echo "Done. Pure Chromium MV3 extension ready at ${EXT_DIR}."
+echo "Done. Managed MV3 extension ready at ${EXT_DIR}."

@@ -62,7 +62,7 @@ pub fn refresh_due_blocklists(state: &Arc<Mutex<DaemonState>>) {
     }
 }
 
-/// Expands `source_url` (supporting multi-source global mega-lists like `No porn` and `No gambling`),
+/// Expands `source_url` (supporting multi-source global mega-lists like `Adult & NSFW` and `No gambling`),
 /// downloads all reachable HTTPS sources with SSRF protection, and returns the deduplicated root-domain set.
 pub fn fetch_and_parse_blocklist(source_url: &str) -> Result<HashSet<String>, String> {
     let sources = expand_blocklist_sources(source_url);

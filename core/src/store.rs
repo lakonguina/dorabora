@@ -7,9 +7,9 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
 use crate::catalog::{
-    default_services, ServiceDef, BUNDLED_NITTER_LIST, GAMBLING_MEGALIST_PRIMARY_URL,
-    LEGACY_STEVENBLACK_GAMBLING_URL, LEGACY_STEVENBLACK_PORN_URL, NITTER_SOURCE_URL,
-    PORN_MEGALIST_PRIMARY_URL,
+    default_services, is_legacy_stevenblack_adult_url, ServiceDef, ADULT_MEGALIST_PRIMARY_URL,
+    BUNDLED_NITTER_LIST, GAMBLING_MEGALIST_PRIMARY_URL, LEGACY_STEVENBLACK_GAMBLING_URL,
+    NITTER_SOURCE_URL,
 };
 use crate::cosmetics::build_cosmetic_script;
 use crate::imported::{parse_blocklist, suffix_match};
@@ -143,10 +143,14 @@ impl Store {
     fn migrate_legacy_preset_urls(&mut self) -> bool {
         let mut migrated = false;
         for list in &mut self.state.rule_lists {
-            if list.source_url.as_deref() == Some(LEGACY_STEVENBLACK_PORN_URL) {
-                list.source_url = Some(PORN_MEGALIST_PRIMARY_URL.to_string());
-                if list.name == "No porn" {
-                    list.name = "No porn (Global mega-list)".to_string();
+            if list
+                .source_url
+                .as_deref()
+                .is_some_and(is_legacy_stevenblack_adult_url)
+            {
+                list.source_url = Some(ADULT_MEGALIST_PRIMARY_URL.to_string());
+                if list.name.to_ascii_lowercase().starts_with("no ") {
+                    list.name = "Adult & NSFW sites (Global list)".to_string();
                 }
                 self.state.imported_last_refresh.remove(&list.id);
                 migrated = true;

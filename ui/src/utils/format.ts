@@ -201,7 +201,7 @@ export const WEBSITE_CATEGORIES: readonly string[] = [
 const ADULT_DOMAIN_KEYWORDS: readonly RegExp[] = [
   /(^|\.)onlyfans\.com$/i,
   /(^|\.)fansly\.com$/i,
-  /(^|\.)(porn|xxx|nsfw|xvideos|xnxx|xhamster|redtube|youporn|chaturbate|stripchat|spankbang)/i,
+  /(^|\.)(xxx|nsfw|adult|cams)/i,
 ];
 
 /** Resolves the category for a domain from `services` (with subdomain & adult-keyword fallback). */
@@ -241,7 +241,7 @@ function inferBlocklistCategory(
     }
   }
   const hay = `${name} ${sourceUrl ?? ''}`.toLowerCase();
-  if (/(porn|nsfw|adult|xxx)/.test(hay)) {
+  if (/(nsfw|adult|xxx|18\+)/.test(hay)) {
     return 'Adult & NSFW';
   }
   if (/(gambl|casino|bet|poker)/.test(hay)) {

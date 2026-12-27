@@ -11,20 +11,26 @@ pub const NITTER_SOURCE_URL: &str =
 pub const BUNDLED_NITTER_LIST: &str = include_str!("../../blocklists/nitter.txt");
 
 /// Canonical primary URL for the multi-country adult/NSFW mega-blocklist (~626,000+ root domains).
-pub const PORN_MEGALIST_PRIMARY_URL: &str = "https://nsfw.oisd.nl/domainswild2";
+pub const ADULT_MEGALIST_PRIMARY_URL: &str = "https://nsfw.oisd.nl/domainswild2";
 
 /// Upstream global + regional adult domain lists merged & refreshed every 24h:
 /// - OISD NSFW (`nsfw.oisd.nl/domainswild2`, 506k+ wildcard root domains incl. UT1 Capitole France, updated hourly)
 /// - HaGeZi NSFW (`hagezi/dns-blocklists`, 315k+ wildcard root domains across EU/Asia/RU/LATAM, updated every 8h)
-/// - ShadowWhisperer Adult (`ShadowWhisperer/BlockLists`, 218k+ curated adult tubes, cams & mirrors)
-pub const PORN_MEGALIST_SOURCES: &[&str] = &[
+/// - ShadowWhisperer Adult (`ShadowWhisperer/BlockLists`, 218k+ curated adult sites & mirrors)
+pub const ADULT_MEGALIST_SOURCES: &[&str] = &[
     "https://nsfw.oisd.nl/domainswild2",
     "https://raw.githubusercontent.com/hagezi/dns-blocklists/main/wildcard/nsfw-onlydomains.txt",
     "https://raw.githubusercontent.com/ShadowWhisperer/BlockLists/master/Lists/Adult",
 ];
 
-pub const LEGACY_STEVENBLACK_PORN_URL: &str =
-    "https://raw.githubusercontent.com/StevenBlack/hosts/master/alternates/porn-only/hosts";
+pub fn is_legacy_stevenblack_adult_url(url: &str) -> bool {
+    let trimmed = url.trim();
+    trimmed.starts_with("https://raw.githubusercontent.com/StevenBlack/hosts/")
+        && trimmed.ends_with("-only/hosts")
+        && !trimmed.ends_with("gambling-only/hosts")
+        && !trimmed.ends_with("social-only/hosts")
+        && !trimmed.ends_with("fakenews-only/hosts")
+}
 
 /// Canonical primary URL for the multi-country gambling & sports-betting mega-blocklist (~745,000+ root domains).
 pub const GAMBLING_MEGALIST_PRIMARY_URL: &str =
@@ -65,8 +71,8 @@ pub fn expand_blocklist_sources(source_url: &str) -> Vec<String> {
     if trimmed.is_empty() {
         return Vec::new();
     }
-    if trimmed == PORN_MEGALIST_PRIMARY_URL || trimmed == LEGACY_STEVENBLACK_PORN_URL {
-        return PORN_MEGALIST_SOURCES
+    if trimmed == ADULT_MEGALIST_PRIMARY_URL || is_legacy_stevenblack_adult_url(trimmed) {
+        return ADULT_MEGALIST_SOURCES
             .iter()
             .map(|u| (*u).to_string())
             .collect();
@@ -96,8 +102,8 @@ pub struct BlocklistPreset {
 pub fn blocklist_presets() -> Vec<BlocklistPreset> {
     vec![
         BlocklistPreset {
-            label: "No porn (Global mega-list)".into(),
-            url: PORN_MEGALIST_PRIMARY_URL.into(),
+            label: "Adult & NSFW sites (Global list)".into(),
+            url: ADULT_MEGALIST_PRIMARY_URL.into(),
             category: CATEGORY_ADULT.into(),
         },
         BlocklistPreset {

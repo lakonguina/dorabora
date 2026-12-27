@@ -326,8 +326,8 @@ test('checkCloudListUpdatesAction & applyRemoteCloudListToStoreAction detect and
     rules: makeRules({
       blocklists: [
         {
-          name: 'StevenBlack Adult',
-          url: 'https://raw.githubusercontent.com/StevenBlack/hosts/master/alternates/porn-only/hosts',
+          name: 'OISD Adult',
+          url: 'https://nsfw.oisd.nl/domainswild2',
         },
       ],
     }),
@@ -409,5 +409,5 @@ test('checkCloudListUpdatesAction & applyRemoteCloudListToStoreAction detect and
 
   await applyRemoteCloudListToStoreAction(fakeStore, remoteV2, true, false);
   assert.equal(fakeStore.availableCloudUpdates.size, 0);
-  assert.match(importedBlocklistUrl, /^sub1\|https:\/\/raw\.githubusercontent\.com\//);
+  assert.match(importedBlocklistUrl, /^sub1\|https:\/\/nsfw\.oisd\.nl\//);
 });
