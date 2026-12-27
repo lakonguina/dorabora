@@ -10,9 +10,10 @@
 </p>
 
 <p align="center">
-  <a href="https://dorabora.web.app"><strong>Install for free</strong></a> ·
+  <a href="https://dorabora.cc"><strong>Install for free</strong></a> ·
   <a href="https://github.com/lakonguina/dorabora/releases/latest">Releases</a> ·
-  <a href="https://dorabora.web.app/uninstall">Uninstall guide</a>
+  <a href="https://dorabora.cc/uninstall">Uninstall guide</a> ·
+  <a href="https://github.com/lakonguina/dorabora/issues">Feedback &amp; Issues</a>
 </p>
 
 <p align="center">
@@ -30,11 +31,11 @@
 
 ## Install
 
-- **Android**: 1-click browser USB installer (activates Device Owner without wiping your photos, chats, contacts, or banking apps) or QR code setup at [dorabora.web.app](https://dorabora.web.app).
-- **Windows**: 1-click PowerShell setup (`irm https://dorabora.web.app/install.ps1 | iex`) or `.exe` installer at [dorabora.web.app](https://dorabora.web.app).
-- **macOS**: 1-click Terminal setup (`curl -fsSL https://dorabora.web.app/install.sh | bash`) or Apple Silicon and Intel `.dmg` builds at [dorabora.web.app](https://dorabora.web.app).
-- **Linux**: `.deb` and `.AppImage` installers at [dorabora.web.app](https://dorabora.web.app) or [GitHub Releases](https://github.com/lakonguina/dorabora/releases/latest).
-- **Uninstall**: Public step-by-step removal guide at [dorabora.web.app/uninstall](https://dorabora.web.app/uninstall).
+- **Android**: 1-click browser USB installer (activates Device Owner without wiping your photos, chats, contacts, or banking apps) or QR code setup at [dorabora.cc](https://dorabora.cc). Direct APK updates also work with **Obtainium** (`https://github.com/lakonguina/dorabora`).
+- **Windows**: 1-click PowerShell setup (`irm https://dorabora.cc/install.ps1 | iex`) or `.exe` installer at [dorabora.cc](https://dorabora.cc).
+- **macOS**: 1-click Terminal setup (`curl -fsSL https://dorabora.cc/install.sh | bash`) or Apple Silicon and Intel `.dmg` builds at [dorabora.cc](https://dorabora.cc).
+- **Linux**: `.deb` and `.AppImage` installers at [dorabora.cc](https://dorabora.cc) or [GitHub Releases](https://github.com/lakonguina/dorabora/releases/latest).
+- **Uninstall**: Public step-by-step removal guide at [dorabora.cc/uninstall](https://dorabora.cc/uninstall).
 
 ## Run locally
 

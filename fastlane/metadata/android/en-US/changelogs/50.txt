@@ -1,0 +1,5 @@
+- Reorganized into Lists, Explore, Activity, and Settings
+- Pre-block any app by package ID or Google Play link
+- Separate account list sync setting from Public list visibility
+- Delayed list deletion using each list's own wait time
+- Hardened anti-uninstall protection and direct GitHub feedback link

@@ -1,0 +1,11 @@
+name: Feature request
+description: Suggest an improvement, new blocklist, or cosmetic filter
+labels: ["enhancement"]
+body:
+  - type: textarea
+    id: idea
+    attributes:
+      label: What would you like to add or improve?
+      description: Describe the use case (e.g. new feed filter, platform improvement, or rule workflow).
+    validations:
+      required: true

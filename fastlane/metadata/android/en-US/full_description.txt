@@ -1,0 +1,9 @@
+Dorabora locks distracting apps, websites, adult content, video games, and algorithmic feeds with an enforced unlock wait timer you choose in advance.
+
+- 1 click to block, your wait time to unlock (from 5 minutes to several days)
+- Android Device Owner mode without factory reset: disables Force Stop, Safe Mode, and impulsive uninstallation
+- Pre-block apps by package ID before they are even installed
+- Built-in feed filters for YouTube Shorts, Instagram Reels, X, Reddit, TikTok, and 18+ settings
+- Global adult and gambling domain blocklists (600,000+ domains, refreshed automatically)
+- Shareable public rule lists and optional cross-device sync with Windows, macOS, and Linux
+- 100% free, open-source, no ads, and public delay-gated uninstall guide at https://dorabora.cc/uninstall

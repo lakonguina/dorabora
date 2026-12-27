@@ -1,0 +1,19 @@
+pkgname=dorabora-bin
+pkgver=0.9.7
+pkgrel=1
+_tag=v50
+pkgdesc="Free open-source distraction blocker with enforced unlock wait timers"
+arch=('x86_64')
+url="https://dorabora.cc"
+license=('GPL-3.0-or-later')
+depends=('gtk3' 'nss' 'alsa-lib' 'mesa' 'libxss' 'at-spi2-core' 'libcups' 'libdrm' 'libxcomposite' 'libxdamage' 'libxfixes' 'libxkbcommon' 'libxrandr' 'ca-certificates' 'curl')
+provides=('dorabora')
+conflicts=('dorabora')
+source=("Dorabora_${pkgver}_amd64.deb::https://github.com/lakonguina/dorabora/releases/download/${_tag}/Dorabora_${pkgver}_amd64.deb")
+sha256sums=('e6463a42cc9117e139d162568999095d6c4bdd41dee618df7e2a6c02e09b93d7')
+
+package() {
+  bsdtar -xf "${srcdir}/data.tar.xz" -C "${pkgdir}/"
+  install -dm755 "${pkgdir}/usr/bin"
+  ln -sf /opt/Dorabora/dorabora "${pkgdir}/usr/bin/dorabora"
+}
