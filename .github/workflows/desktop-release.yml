@@ -251,26 +251,26 @@ jobs:
               fi
 
               python3 - "${APP_BUNDLE}/Contents/Resources/bin/dorabora_nmh" "${TEST_DIR}/daemon.sock" <<'PY'
-              import json, os, struct, subprocess, sys
-              nmh, sock = sys.argv[1], sys.argv[2]
-              env = dict(os.environ, DORABORA_SOCKET_PATH=sock)
-              def call_nmh(payload):
-                  raw = json.dumps(payload).encode("utf-8")
-                  frame = struct.pack("<I", len(raw)) + raw
-                  p = subprocess.run([nmh], input=frame, stdout=subprocess.PIPE, stderr=subprocess.PIPE, env=env, check=True, timeout=15)
-                  (resp_len,) = struct.unpack("<I", p.stdout[:4])
-                  return json.loads(p.stdout[4:4 + resp_len].decode("utf-8"))
+          import json, os, struct, subprocess, sys
+          nmh, sock = sys.argv[1], sys.argv[2]
+          env = dict(os.environ, DORABORA_SOCKET_PATH=sock)
+          def call_nmh(payload):
+              raw = json.dumps(payload).encode("utf-8")
+              frame = struct.pack("<I", len(raw)) + raw
+              p = subprocess.run([nmh], input=frame, stdout=subprocess.PIPE, stderr=subprocess.PIPE, env=env, check=True, timeout=15)
+              (resp_len,) = struct.unpack("<I", p.stdout[:4])
+              return json.loads(p.stdout[4:4 + resp_len].decode("utf-8"))
 
-              snap = call_nmh({"op": "get_snapshot"})
-              assert snap["status"] == "snapshot", snap
-              proxy = call_nmh({"op": "get_proxy_info"})
-              assert proxy["status"] == "proxy_info" and str(proxy.get("proxy_url", "")).startswith("http://127.0.0.1:"), proxy
-              host_info = call_nmh({"nmh_op": "nmh_host_info"})
-              assert host_info.get("osPlatform") == "macos", host_info
-              apps = call_nmh({"nmh_op": "nmh_installed_apps"})
-              assert isinstance(apps.get("apps"), list) and len(apps["apps"]) > 0, apps
-              print("macOS E2E smoke test passed:", proxy["proxy_url"], "apps:", len(apps["apps"]))
-              PY
+          snap = call_nmh({"op": "get_snapshot"})
+          assert snap["status"] == "snapshot", snap
+          proxy = call_nmh({"op": "get_proxy_info"})
+          assert proxy["status"] == "proxy_info" and str(proxy.get("proxy_url", "")).startswith("http://127.0.0.1:"), proxy
+          host_info = call_nmh({"nmh_op": "nmh_host_info"})
+          assert host_info.get("osPlatform") == "macos", host_info
+          apps = call_nmh({"nmh_op": "nmh_installed_apps"})
+          assert isinstance(apps.get("apps"), list) and len(apps["apps"]) > 0, apps
+          print("macOS E2E smoke test passed:", proxy["proxy_url"], "apps:", len(apps["apps"]))
+          PY
               kill "${DAEMON_PID}" >/dev/null 2>&1 || true
               wait "${DAEMON_PID}" 2>/dev/null || true
             fi
