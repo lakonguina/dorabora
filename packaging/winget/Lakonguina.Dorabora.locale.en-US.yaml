@@ -9,8 +9,8 @@ PublisherSupportUrl: https://github.com/lakonguina/dorabora/issues
 Author: lakonguina
 PackageName: Dorabora
 PackageUrl: https://dorabora.cc
-License: Open Source (see repository LICENSE)
-LicenseUrl: https://github.com/lakonguina/dorabora
+License: GPL-3.0-or-later
+LicenseUrl: https://github.com/lakonguina/dorabora/blob/main/LICENSE
 ShortDescription: Free open-source distraction blocker with enforced unlock wait timers and OS-level protection.
 Description: >-
   Dorabora locks distracting websites, algorithmic feeds, video games, and apps with an enforced
