@@ -48,9 +48,13 @@ pub fn protected_system_paths() -> &'static [&'static str] {
     #[cfg(target_os = "macos")]
     {
         &[
+            "/Applications/Dorabora.app",
+            "/Applications/Dorabora.app/Contents/MacOS/Dorabora",
             "/usr/local/bin/dorabora_daemon",
             "/usr/local/bin/dorabora_nmh",
+            "/usr/local/bin/dorabora-uninstall",
             "/Library/LaunchDaemons/com.dorabora.daemon.plist",
+            "/Library/LaunchDaemons/com.dorabora.watchdog.plist",
             "/Library/Google/Chrome/NativeMessagingHosts/com.dorabora.daemon.json",
             "/Library/Application Support/Chromium/NativeMessagingHosts/com.dorabora.daemon.json",
             "/Library/Managed Preferences/org.chromium.Chromium.plist",
@@ -59,9 +63,13 @@ pub fn protected_system_paths() -> &'static [&'static str] {
     #[cfg(target_os = "windows")]
     {
         &[
+            r"C:\Program Files\Dorabora\Dorabora.exe",
             r"C:\Program Files\Dorabora\dorabora_daemon.exe",
             r"C:\Program Files\Dorabora\dorabora_nmh.exe",
             r"C:\Program Files\Dorabora\com.dorabora.daemon.json",
+            r"C:\Program Files\Dorabora\run-daemon.cmd",
+            r"C:\Program Files\Dorabora\uninstall-service.ps1",
+            r"C:\Program Files\Dorabora\unins000.exe",
         ]
     }
     #[cfg(not(any(target_os = "macos", target_os = "windows")))]
@@ -71,6 +79,7 @@ pub fn protected_system_paths() -> &'static [&'static str] {
 }
 
 pub const PROTECTED_SYSTEM_PATHS: &[&str] = &[
+    "/opt/Dorabora/dorabora",
     "/usr/bin/dorabora_daemon",
     "/usr/bin/dorabora_nmh",
     "/lib/systemd/system/dorabora-daemon.service",
@@ -117,6 +126,33 @@ fn set_path_immutable(path: &Path, immutable: bool) {
             .stdout(Stdio::null())
             .stderr(Stdio::null())
             .status();
+
+        // Restrict protected files to SYSTEM full control + Admins/Users read-execute while locked,
+        // restoring Administrators full control when unlocked for legitimate uninstall/upgrades.
+        let mut acl = Command::new("icacls.exe");
+        let acl_args: &[&str] = if immutable {
+            &[
+                "/inheritance:r",
+                "/grant",
+                "*S-1-5-18:F",
+                "*S-1-5-32-544:RX",
+                "*S-1-5-32-545:RX",
+            ]
+        } else {
+            &[
+                "/inheritance:r",
+                "/grant",
+                "*S-1-5-18:F",
+                "*S-1-5-32-544:F",
+                "*S-1-5-32-545:RX",
+            ]
+        };
+        let _ = hide_console_window(&mut acl)
+            .arg(path)
+            .args(acl_args)
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .status();
     }
 }
 
@@ -124,6 +160,36 @@ fn set_path_immutable(path: &Path, immutable: bool) {
 pub fn set_system_files_immutable(immutable: bool) {
     for raw in protected_system_paths() {
         set_path_immutable(Path::new(raw), immutable);
+    }
+    #[cfg(target_os = "windows")]
+    {
+        // Lock C:\ProgramData\Dorabora to SYSTEM full control + Administrators read-only while a
+        // wait timer is active so impulsive admin edits/deletes of state.json are blocked.
+        let data_dir = Path::new(r"C:\ProgramData\Dorabora");
+        if data_dir.exists() {
+            let mut acl = Command::new("icacls.exe");
+            let acl_args: &[&str] = if immutable {
+                &[
+                    "/inheritance:r",
+                    "/grant",
+                    "*S-1-5-18:(OI)(CI)F",
+                    "*S-1-5-32-544:(OI)(CI)RX",
+                ]
+            } else {
+                &[
+                    "/inheritance:r",
+                    "/grant",
+                    "*S-1-5-18:(OI)(CI)F",
+                    "*S-1-5-32-544:(OI)(CI)F",
+                ]
+            };
+            let _ = hide_console_window(&mut acl)
+                .arg(data_dir)
+                .args(acl_args)
+                .stdout(Stdio::null())
+                .stderr(Stdio::null())
+                .status();
+        }
     }
 }
 

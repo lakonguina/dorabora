@@ -168,11 +168,37 @@ fn main() {
     patch_ntp_preferences(&default_dir.join("Preferences"));
     ensure_windows_daemon_running(here, &profile_dir);
 
-    let load_ext = format!(
-        "{},{}",
-        ext_dir.to_string_lossy(),
-        theme_dir.to_string_lossy()
-    );
+    let enterprise_forced = {
+        #[cfg(windows)]
+        {
+            let mut q = Command::new("reg.exe");
+            hide_console_window(&mut q)
+                .args([
+                    "query",
+                    r"HKLM\SOFTWARE\Policies\Chromium\ExtensionInstallForcelist",
+                ])
+                .stdin(Stdio::null())
+                .stderr(Stdio::null())
+                .output()
+                .ok()
+                .filter(|out| out.status.success())
+                .is_some_and(|out| String::from_utf8_lossy(&out.stdout).contains(EXT_ID))
+        }
+        #[cfg(not(windows))]
+        {
+            false
+        }
+    };
+
+    let load_ext = if enterprise_forced {
+        theme_dir.to_string_lossy().to_string()
+    } else {
+        format!(
+            "{},{}",
+            ext_dir.to_string_lossy(),
+            theme_dir.to_string_lossy()
+        )
+    };
     let mut args: Vec<String> = env::args().skip(1).collect();
     if args.is_empty() {
         args.push("about:blank".to_string());

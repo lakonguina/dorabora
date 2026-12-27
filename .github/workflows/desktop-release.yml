@@ -360,6 +360,8 @@ jobs:
 
           $RegVal = (Get-ItemProperty -Path 'HKLM:\SOFTWARE\Chromium\NativeMessagingHosts\com.dorabora.daemon').'(default)'
           if (-not (Test-Path $RegVal)) { throw "Invalid NMH registry manifest path: $RegVal" }
+          $ForceExt = (Get-ItemProperty -Path 'HKLM:\SOFTWARE\Policies\Chromium\ExtensionInstallForcelist').'1'
+          if ($ForceExt -notlike 'oclcgaodkiogpemoldgomamcodpjjaap;*') { throw "Missing Chromium ExtensionInstallForcelist policy: $ForceExt" }
 
           Write-Host '==> [3/5] Waiting up to 15s for SYSTEM dorabora_daemon.exe on 127.0.0.1:43829...'
           $Ready = $false

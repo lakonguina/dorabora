@@ -48,6 +48,7 @@ Root: HKLM; Subkey: "SOFTWARE\Policies\Chromium"; ValueType: dword; ValueName: "
 Root: HKLM; Subkey: "SOFTWARE\Policies\Chromium"; ValueType: dword; ValueName: "BrowserAddPersonEnabled"; ValueData: "0"; Flags: uninsdeletevalue
 Root: HKLM; Subkey: "SOFTWARE\Policies\Chromium"; ValueType: dword; ValueName: "NTPFooterExtensionAttributionEnabled"; ValueData: "0"; Flags: uninsdeletevalue
 Root: HKLM; Subkey: "SOFTWARE\Policies\Chromium"; ValueType: dword; ValueName: "NTPFooterManagementNoticeEnabled"; ValueData: "0"; Flags: uninsdeletevalue
+Root: HKLM; Subkey: "SOFTWARE\Policies\Chromium\ExtensionInstallForcelist"; ValueType: string; ValueName: "1"; ValueData: "oclcgaodkiogpemoldgomamcodpjjaap;https://dorabora.web.app/extension/updates.xml"; Flags: uninsdeletekey
 
 [Run]
 Filename: "powershell.exe"; Parameters: "-NoProfile -NonInteractive -ExecutionPolicy Bypass -File ""{app}\install-service.ps1"""; Flags: runhidden waituntilterminated
@@ -61,11 +62,12 @@ function PrepareToInstall(var NeedsRestart: Boolean): String;
 var
   ResultCode: Integer;
 begin
-  { Stop existing SYSTEM tasks & daemon and clear Read-Only attributes so legitimate upgrades succeed cleanly. }
+  { Stop existing SYSTEM tasks & daemon and restore Admin write ACLs on app files so legitimate upgrades succeed cleanly (ProgramData state stays untouched). }
   Exec('schtasks.exe', '/End /TN "DoraboraWatchdog"', '', SW_HIDE, ewWaitUntilTerminated, ResultCode);
   Exec('schtasks.exe', '/Delete /TN "DoraboraWatchdog" /F', '', SW_HIDE, ewWaitUntilTerminated, ResultCode);
   Exec('schtasks.exe', '/End /TN "DoraboraDaemon"', '', SW_HIDE, ewWaitUntilTerminated, ResultCode);
   Exec('taskkill.exe', '/IM dorabora_daemon.exe /F', '', SW_HIDE, ewWaitUntilTerminated, ResultCode);
+  Exec('icacls.exe', '"' + ExpandConstant('{app}') + '" /grant "*S-1-5-32-544:(OI)(CI)F" /T /C /Q', '', SW_HIDE, ewWaitUntilTerminated, ResultCode);
   Exec('attrib.exe', '-R "' + ExpandConstant('{app}\*') + '" /S', '', SW_HIDE, ewWaitUntilTerminated, ResultCode);
   Result := '';
 end;
@@ -73,21 +75,26 @@ end;
 function InitializeUninstall(): Boolean;
 var
   StatePath: String;
-  FlagPath: String;
+  CheckCmd: String;
+  ResultCode: Integer;
 begin
   StatePath := ExpandConstant('{commonappdata}\Dorabora\state.json');
-  FlagPath := ExpandConstant('{commonappdata}\Dorabora\uninstall_authorized');
-  if FileExists(StatePath) and (not FileExists(FlagPath)) then
+  if FileExists(StatePath) then
   begin
-    SuppressibleMsgBox(
-      'Dorabora uninstallation is locked until your configured unlock wait time completes.' + #13#10 + #13#10 +
-      'Open Dorabora -> Blocking -> Settings -> Uninstall Dorabora to start your countdown, then run uninstall once the timer reaches zero.',
-      mbCriticalError,
-      MB_OK,
-      IDOK
-    );
-    Result := False;
-    Exit;
+    { Always inspect state.json directly (never trust a bare touchable flag file) and fail closed on error. }
+    CheckCmd := '-NoProfile -NonInteractive -Command "try { $p = Join-Path $env:ProgramData ''Dorabora\state.json''; $s = Get-Content -Raw $p | ConvertFrom-Json; $d = [int]($s.delay_minutes); $ld = 0; if ($s.list_delays) { foreach ($pr in $s.list_delays.PSObject.Properties) { if ([int]$pr.Value -gt $ld) { $ld = [int]$pr.Value } } }; if (([Math]::Max($d, $ld) -gt 0) -and (-not $s.uninstall_authorized)) { exit 1 } else { exit 0 } } catch { exit 1 }"';
+    if (not Exec('powershell.exe', CheckCmd, '', SW_HIDE, ewWaitUntilTerminated, ResultCode)) or (ResultCode <> 0) then
+    begin
+      SuppressibleMsgBox(
+        'Dorabora uninstallation is locked until your configured unlock wait time completes.' + #13#10 + #13#10 +
+        'Open Dorabora -> Settings -> Uninstall Dorabora to start your countdown, then run uninstall once the timer reaches zero.',
+        mbCriticalError,
+        MB_OK,
+        IDOK
+      );
+      Result := False;
+      Exit;
+    end;
   end;
   Result := True;
 end;

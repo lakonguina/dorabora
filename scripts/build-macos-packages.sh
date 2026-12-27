@@ -135,6 +135,50 @@ build_macos_dmg() {
 </plist>
 PLIST
 
+  cat > "${app_dir}/Contents/Resources/com.dorabora.watchdog.plist" <<'WPLIST'
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+  <key>Label</key>
+  <string>com.dorabora.watchdog</string>
+  <key>ProgramArguments</key>
+  <array>
+    <string>/bin/sh</string>
+    <string>-c</string>
+    <string>S="/Library/Application Support/Dorabora/state.json"; LOCKED=no; if [ -f "$S" ]; then LOCKED=$(/usr/bin/python3 -c 'import json,sys; s=json.load(open(sys.argv[1])); d=int(s.get("delay_minutes") or 0); ld=max([int(v or 0) for v in (s.get("list_delays") or {}).values()] or [0]); print("yes" if max(d,ld)&gt;0 and not s.get("uninstall_authorized") else "no")' "$S" 2&gt;/dev/null || echo yes); fi; if [ "$LOCKED" = "yes" ]; then /bin/launchctl print system/com.dorabora.daemon &gt;/dev/null 2&gt;&amp;1 || /bin/launchctl bootstrap system /Library/LaunchDaemons/com.dorabora.daemon.plist &gt;/dev/null 2&gt;&amp;1 || true; /bin/launchctl kickstart system/com.dorabora.daemon &gt;/dev/null 2&gt;&amp;1 || true; for p in "/Applications/Dorabora.app" "/Applications/Dorabora.app/Contents/MacOS/Dorabora" "/usr/local/bin/dorabora_daemon" "/usr/local/bin/dorabora_nmh" "/usr/local/bin/dorabora-uninstall" "/Library/LaunchDaemons/com.dorabora.daemon.plist" "/Library/LaunchDaemons/com.dorabora.watchdog.plist" "/Library/Managed Preferences/org.chromium.Chromium.plist"; do [ -e "$p" ] &amp;&amp; /usr/bin/chflags uchg "$p" &gt;/dev/null 2&gt;&amp;1 || true; done; fi</string>
+  </array>
+  <key>StartInterval</key>
+  <integer>60</integer>
+  <key>RunAtLoad</key>
+  <true/>
+</dict>
+</plist>
+WPLIST
+
+  cat > "${app_dir}/Contents/Resources/org.chromium.Chromium.plist" <<'PPLIST'
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+  <key>IncognitoModeAvailability</key>
+  <integer>1</integer>
+  <key>BrowserGuestModeEnabled</key>
+  <false/>
+  <key>BrowserAddPersonEnabled</key>
+  <false/>
+  <key>NTPFooterExtensionAttributionEnabled</key>
+  <false/>
+  <key>NTPFooterManagementNoticeEnabled</key>
+  <false/>
+  <key>ExtensionInstallForcelist</key>
+  <array>
+    <string>oclcgaodkiogpemoldgomamcodpjjaap;https://dorabora.web.app/extension/updates.xml</string>
+  </array>
+</dict>
+</plist>
+PPLIST
+
   cat > "${app_dir}/Contents/Info.plist" <<EOF
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
@@ -250,6 +294,45 @@ with open(path, "w", encoding="utf-8") as f:
 PY
 fi
 
+LOAD_EXT_ARG="${EXT_DIR},${THEME_DIR}"
+if [ -f "/Library/Managed Preferences/org.chromium.Chromium.plist" ] && grep -q "https://dorabora.web.app/extension/updates.xml" "/Library/Managed Preferences/org.chromium.Chromium.plist" 2>/dev/null; then
+  LOAD_EXT_ARG="${THEME_DIR}"
+  if [ ! -e "${PROFILE_DIR}/SingletonLock" ] && command -v python3 >/dev/null 2>&1; then
+    python3 - "${EXT_DIR}/manifest.json" "${PROFILE_DIR}/Default" "${EXT_ID}" <<'PY' || true
+import json, pathlib, shutil, sys, urllib.request
+bundled_manifest, default_dir, ext_id = pathlib.Path(sys.argv[1]), pathlib.Path(sys.argv[2]), sys.argv[3]
+def parse_ver(v):
+    try: return tuple(int(p) for p in v.strip().split("."))
+    except Exception: return (0,)
+try: bundled_ver = parse_ver(json.loads(bundled_manifest.read_text(encoding="utf-8")).get("version", "0"))
+except Exception: sys.exit(0)
+ext_dir = default_dir / "Extensions" / ext_id
+if not ext_dir.is_dir(): sys.exit(0)
+installed_vers = []
+for m in ext_dir.glob("*/manifest.json"):
+    try: installed_vers.append(parse_ver(json.loads(m.read_text(encoding="utf-8")).get("version", "0")))
+    except Exception: pass
+if not installed_vers or max(installed_vers) >= bundled_ver: sys.exit(0)
+try:
+    with urllib.request.urlopen("https://dorabora.web.app/extension/updates.xml", timeout=2.5) as resp:
+        if resp.status != 200: sys.exit(0)
+except Exception:
+    sys.exit(0)
+shutil.rmtree(ext_dir, ignore_errors=True)
+prefs_path = default_dir / "Preferences"
+if prefs_path.is_file():
+    try:
+        prefs = json.loads(prefs_path.read_text(encoding="utf-8"))
+        settings = prefs.get("extensions", {}).get("settings")
+        if isinstance(settings, dict) and ext_id in settings:
+            del settings[ext_id]
+            prefs_path.write_text(json.dumps(prefs), encoding="utf-8")
+    except Exception:
+        pass
+PY
+  fi
+fi
+
 STARTUP_ARGS=("$@")
 if [ "${#STARTUP_ARGS[@]}" -eq 0 ]; then
   STARTUP_ARGS=("about:blank")
@@ -257,7 +340,7 @@ fi
 
 exec "${CHROME_BIN}" \
   --user-data-dir="${PROFILE_DIR}" \
-  --load-extension="${EXT_DIR},${THEME_DIR}" \
+  --load-extension="${LOAD_EXT_ARG}" \
   --disable-features=NtpFooter,Ntp1PFooterRedesign \
   --no-first-run \
   --no-default-browser-check \

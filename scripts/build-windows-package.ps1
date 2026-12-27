@@ -126,7 +126,7 @@ $DaemonAction = New-ScheduledTaskAction -Execute 'cmd.exe' -Argument "/C `"$Runn
 $DaemonTrigger = New-ScheduledTaskTrigger -AtStartup
 Register-ScheduledTask -TaskName 'DoraboraDaemon' -Action $DaemonAction -Trigger $DaemonTrigger -Principal $Principal -Settings $Settings -Force | Out-Null
 
-$WatchAction = New-ScheduledTaskAction -Execute 'powershell.exe' -Argument '-NoProfile -WindowStyle Hidden -Command "if (-not (Get-Process -Name dorabora_daemon -ErrorAction SilentlyContinue)) { Start-ScheduledTask -TaskName DoraboraDaemon }"'
+$WatchAction = New-ScheduledTaskAction -Execute 'powershell.exe' -Argument '-NoProfile -WindowStyle Hidden -Command "$s = Join-Path $env:ProgramData ''Dorabora\state.json''; $locked = $false; if (Test-Path $s) { try { $j = Get-Content -Raw $s | ConvertFrom-Json; $d = [int]$j.delay_minutes; $ld = 0; if ($j.list_delays) { foreach ($p in $j.list_delays.PSObject.Properties) { if ([int]$p.Value -gt $ld) { $ld = [int]$p.Value } } }; $locked = ([Math]::Max($d, $ld) -gt 0) -and (-not $j.uninstall_authorized) } catch { $locked = $true } }; if ($locked -and (-not (Get-Process -Name dorabora_daemon -ErrorAction SilentlyContinue))) { Start-ScheduledTask -TaskName DoraboraDaemon }"'
 $WatchTrigger = New-ScheduledTaskTrigger -Once -At (Get-Date) -RepetitionInterval (New-TimeSpan -Minutes 1) -RepetitionDuration (New-TimeSpan -Days 3650)
 Register-ScheduledTask -TaskName 'DoraboraWatchdog' -Action $WatchAction -Trigger $WatchTrigger -Principal $Principal -Settings $Settings -Force | Out-Null
 
@@ -134,19 +134,50 @@ Start-ScheduledTask -TaskName 'DoraboraDaemon'
 '@ | Set-Content -Path (Join-Path $StageDir 'install-service.ps1') -Encoding UTF8
 
   @'
-$ErrorActionPreference = 'SilentlyContinue'
+$ErrorActionPreference = 'Stop'
 $Here = Split-Path -Parent $MyInvocation.MyCommand.Path
+$DataDir = Join-Path $env:ProgramData 'Dorabora'
+$StatePath = Join-Path $DataDir 'state.json'
+
+if (Test-Path $StatePath) {
+  $Locked = $true
+  try {
+    $State = Get-Content -Raw $StatePath | ConvertFrom-Json
+    $Delay = [int]$State.delay_minutes
+    $ListDelay = 0
+    if ($State.list_delays) {
+      foreach ($Prop in $State.list_delays.PSObject.Properties) {
+        if ([int]$Prop.Value -gt $ListDelay) { $ListDelay = [int]$Prop.Value }
+      }
+    }
+    $Locked = ([Math]::Max($Delay, $ListDelay) -gt 0) -and (-not $State.uninstall_authorized)
+  } catch {
+    $Locked = $true
+  }
+  if ($Locked) {
+    Write-Error 'Dorabora uninstall is locked until your active wait timer completes. Open Dorabora -> Settings -> Uninstall Dorabora first.'
+    exit 1
+  }
+}
+
+$ErrorActionPreference = 'SilentlyContinue'
 Unregister-ScheduledTask -TaskName 'DoraboraWatchdog' -Confirm:$false
 Stop-ScheduledTask -TaskName 'DoraboraDaemon'
 Unregister-ScheduledTask -TaskName 'DoraboraDaemon' -Confirm:$false
 taskkill.exe /IM dorabora_daemon.exe /F | Out-Null
+icacls.exe $Here /grant '*S-1-5-32-544:(OI)(CI)F' /T /C /Q | Out-Null
+icacls.exe $DataDir /grant '*S-1-5-32-544:(OI)(CI)F' /T /C /Q | Out-Null
+attrib.exe -R (Join-Path $Here 'Dorabora.exe') | Out-Null
 attrib.exe -R (Join-Path $Here 'dorabora_daemon.exe') | Out-Null
 attrib.exe -R (Join-Path $Here 'dorabora_nmh.exe') | Out-Null
 attrib.exe -R (Join-Path $Here 'com.dorabora.daemon.json') | Out-Null
 attrib.exe -R (Join-Path $Here 'run-daemon.cmd') | Out-Null
+attrib.exe -R (Join-Path $Here 'uninstall-service.ps1') | Out-Null
+attrib.exe -R (Join-Path $Here 'unins000.exe') | Out-Null
 foreach ($RegKey in @(
   'HKLM\SOFTWARE\Chromium\NativeMessagingHosts\com.dorabora.daemon',
-  'HKLM\SOFTWARE\Google\Chrome\NativeMessagingHosts\com.dorabora.daemon'
+  'HKLM\SOFTWARE\Google\Chrome\NativeMessagingHosts\com.dorabora.daemon',
+  'HKLM\SOFTWARE\Policies\Chromium\ExtensionInstallForcelist'
 )) {
   reg.exe delete $RegKey /f | Out-Null
 }
@@ -164,7 +195,6 @@ if (Test-Path $Hosts) {
   [System.IO.File]::WriteAllLines($Hosts, $Out)
   ipconfig.exe /flushdns | Out-Null
 }
-$DataDir = Join-Path $env:ProgramData 'Dorabora'
 if (Test-Path $DataDir) {
   Remove-Item -Recurse -Force $DataDir -ErrorAction SilentlyContinue
 }

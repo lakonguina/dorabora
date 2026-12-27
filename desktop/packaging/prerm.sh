@@ -11,6 +11,7 @@ AUTH_FILE="/var/lib/dorabora/uninstall_authorized"
 unlock_immutable_files() {
   if command -v chattr >/dev/null 2>&1; then
     for f in \
+      /opt/Dorabora/dorabora \
       /usr/bin/dorabora_daemon \
       /usr/bin/dorabora_nmh \
       /lib/systemd/system/dorabora-daemon.service \
@@ -35,7 +36,7 @@ if [ "$ACTION" = "upgrade" ]; then
 fi
 
 if [ "$ACTION" = "remove" ] || [ "$ACTION" = "purge" ] || [ "$ACTION" = "deconfigure" ]; then
-  if [ -f "$STATE_FILE" ] && [ ! -f "$AUTH_FILE" ]; then
+  if [ -f "$STATE_FILE" ]; then
     HAS_DELAY="no"
     if command -v python3 >/dev/null 2>&1; then
       HAS_DELAY="$(python3 -c '
@@ -50,7 +51,7 @@ except Exception:
 ' "$STATE_FILE" 2>/dev/null || echo "yes")"
     else
       # POSIX fallback when python3 is unavailable: fail closed if a non-zero delay is present.
-      if grep -Eq '"delay_minutes"[[:space:]]*:[[:space:]]*[1-9]' "$STATE_FILE" 2>/dev/null; then
+      if grep -Eq '"delay_minutes"[[:space:]]*:[[:space:]]*[1-9]|"list_delays"[[:space:]]*:[[:space:]]*\{[^}]*:[[:space:]]*[1-9]' "$STATE_FILE" 2>/dev/null; then
         if ! grep -Eq '"uninstall_authorized"[[:space:]]*:[[:space:]]*true' "$STATE_FILE" 2>/dev/null; then
           HAS_DELAY="yes"
         fi
