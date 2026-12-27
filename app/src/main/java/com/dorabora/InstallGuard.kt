@@ -42,6 +42,7 @@ class InstallGuard : BroadcastReceiver() {
             }
             else -> return // app from a known store: nothing to do
         }
+        PolicyManager.invalidateAppCache()
         PolicyManager.reconcile(context)
     }
 

@@ -313,6 +313,11 @@ test('toggleListPublicVisibilityAction blocks publishing 0-rule lists and autoSy
 
   await autoSyncPrivateListsAction(fakeStore);
   assert.deepEqual(publishedCalls, ['priv']);
+
+  publishedCalls.length = 0;
+  (fakeStore as {cloudAutoSyncLists: boolean}).cloudAutoSyncLists = false;
+  await autoSyncPrivateListsAction(fakeStore);
+  assert.deepEqual(publishedCalls, []);
 });
 
 test('checkCloudListUpdatesAction & applyRemoteCloudListToStoreAction detect and apply updates', async () => {

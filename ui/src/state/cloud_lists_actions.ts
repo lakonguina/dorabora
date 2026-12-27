@@ -167,11 +167,12 @@ export async function toggleListPublicVisibilityAction(
   });
 }
 
-/** Silently syncs owned private rule lists to the signed-in Google account in the background. */
+/** Silently syncs owned private rule lists to the signed-in Google account when sync is enabled. */
 export async function autoSyncPrivateListsAction(
   store: StoreController,
   specificListId?: string,
 ): Promise<void> {
+  if (store.cloudAutoSyncLists === false) return;
   const snap = store.snapshot;
   const uid = store.cloudStatus?.uid;
   if (!snap || !store.cloudStatus?.signedIn || !uid) return;

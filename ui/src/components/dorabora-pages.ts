@@ -32,7 +32,12 @@ import {
   minutesToHhMm,
   WEBSITE_CATEGORIES,
 } from '../utils/format.ts';
-import {faviconUrl, hostOf, looksLikeUrl} from '../utils/url.ts';
+import {
+  faviconUrl,
+  hostOf,
+  looksLikeUrl,
+  normalizeCustomAppHandle,
+} from '../utils/url.ts';
 import {renderActivityDashboard} from './dorabora-activity-page.ts';
 import {renderSettingsTab} from './dorabora-settings-page.ts';
 import {renderCommitmentSwitch} from './dorabora-switch.ts';
@@ -1051,10 +1056,10 @@ function renderListDetailPage(
                               style="white-space:normal;text-wrap:pretty"
                             >
                               ${isPublic
-                                ? `Listed in Explore · v${cloudLink?.synced_version ?? 1}`
+                                ? `Visible in Explore · v${cloudLink?.synced_version ?? 1}`
                                 : store.cloudStatus?.signedIn
-                                  ? 'Private · Auto-syncs across your devices'
-                                  : 'Turn on to publish in Explore and get a share link'}
+                                  ? 'Private · Only visible to you'
+                                  : 'Sign in with Google to publish in Explore'}
                             </div>
                           </div>
                           <button
@@ -1472,6 +1477,16 @@ function renderDraftListRulePicker(
     );
   });
 
+  const customAppHandle =
+    tab === 'apps'
+      ? normalizeCustomAppHandle(trimmedQuery, store.hostInfo.platform)
+      : '';
+  const showCustomAppRow =
+    customAppHandle !== '' &&
+    !allPickerApps.some(
+      (item) => item.app.app_id.toLowerCase() === customAppHandle.toLowerCase(),
+    );
+
   const importedLists = snap.rule_lists.filter((l) => l.source_url !== null);
   const filteredPresets = store.meta.blocklist_presets.filter(
     (p) =>
@@ -1517,7 +1532,9 @@ function renderDraftListRulePicker(
           tab === 'websites'
             ? 'Search websites, feeds, or type any URL…'
             : tab === 'apps'
-              ? 'Search apps…'
+              ? store.hostInfo.platform === 'android'
+                ? 'Search apps or enter package ID (e.g. com.example.app)…'
+                : 'Search apps or enter app handle (e.g. steam, com.app.id)…'
               : 'Search blocklists…',
           q,
           (next) => store.setListRulePickerQuery(next),
@@ -1734,11 +1751,72 @@ function renderDraftListRulePicker(
                     })}
               `
             : tab === 'apps'
-              ? filteredApps.length === 0
-                ? html`<div class="cr-row">
-                    <span class="cr-row-subtitle">No matching apps.</span>
-                  </div>`
-                : filteredApps.map(({app, installed, fallbackDomain}) => {
+              ? html`
+                  ${showCustomAppRow
+                    ? (() => {
+                        const customFacet = `app:${customAppHandle}`;
+                        const inList = alreadyInList.has(customFacet);
+                        const inOther = otherListNameByFacet.get(customFacet);
+                        const lockedElsewhere = inList || Boolean(inOther);
+                        const inDraft = draft.has(customFacet);
+                        return html`
+                          <div
+                            class="cr-row ${lockedElsewhere ? '' : 'clickable'}"
+                            @click=${() => {
+                              if (!lockedElsewhere) {
+                                store.toggleDraftListFacet(customFacet);
+                              }
+                            }}
+                          >
+                            <span
+                              class="cr-icon-tile surface"
+                              aria-hidden="true"
+                            >
+                              ${CHROME_ICONS.apps}
+                            </span>
+                            <div class="cr-row-body">
+                              <div class="cr-row-title">${customAppHandle}</div>
+                              <div class="cr-row-subtitle">
+                                Pre-block by handle · Blocks automatically if installed
+                              </div>
+                            </div>
+                            <button
+                              type="button"
+                              class="cr-choice-chip ${inList || inDraft
+                                ? 'selected'
+                                : ''}"
+                              ?disabled=${lockedElsewhere}
+                              @click=${(e: Event) => {
+                                e.stopPropagation();
+                                if (!lockedElsewhere) {
+                                  store.toggleDraftListFacet(customFacet);
+                                }
+                              }}
+                            >
+                              ${inList
+                                ? '✓ In list'
+                                : inOther
+                                  ? `In "${inOther}"`
+                                  : inDraft
+                                    ? '✓ Selected'
+                                    : '+ Pre-block'}
+                            </button>
+                          </div>
+                        `;
+                      })()
+                    : nothing}
+                  ${filteredApps.length === 0 && !showCustomAppRow
+                    ? html`<div class="cr-row">
+                        <span
+                          class="cr-row-subtitle"
+                          style="white-space:normal"
+                        >
+                          ${store.hostInfo.platform === 'android'
+                            ? html`No matching app. Type a package ID like <code>com.example.app</code> (or paste a Play Store link) to pre-block it.`
+                            : html`No matching app. Type an app handle like <code>steam</code> or <code>com.example.app</code> to pre-block it.`}
+                        </span>
+                      </div>`
+                    : filteredApps.map(({app, installed, fallbackDomain}) => {
                     const af = `app:${app.app_id}`;
                     const inList = alreadyInList.has(af);
                     const inOther = otherListNameByFacet.get(af);
@@ -1794,7 +1872,8 @@ function renderDraftListRulePicker(
                         </button>
                       </div>
                     `;
-                  })
+                  })}
+                `
               : html`
                   ${filteredPresets.map((preset) => {
                     const existingImp = importedLists.find(

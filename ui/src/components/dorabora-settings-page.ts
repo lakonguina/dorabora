@@ -25,6 +25,8 @@ import {
 } from '../utils/url.ts';
 import {renderActivityDashboard} from './dorabora-activity-page.ts';
 
+const GITHUB_ISSUES_URL = 'https://github.com/lakonguina/dorabora/issues';
+
 const SECTION_TITLES: Readonly<Record<SettingsSection, string>> = {
   account: 'Account',
   search: 'Search & startup',
@@ -337,6 +339,24 @@ export function renderSettingsTab(
           `
         : nothing}
 
+      <button
+        type="button"
+        class="cr-row clickable"
+        style="width:100%;border:0;background:transparent;text-align:left;min-block-size:56px"
+        @click=${() => store.openExternalUrl(GITHUB_ISSUES_URL)}
+      >
+        <span class="cr-icon-tile surface" aria-hidden="true">
+          ${CHROME_ICONS.feedback}
+        </span>
+        <div class="cr-row-body">
+          <div class="cr-row-title">Send feedback &amp; report bugs</div>
+          <div class="cr-row-subtitle">
+            Open an issue or suggest a feature on GitHub
+          </div>
+        </div>
+        <span aria-hidden="true">${CHROME_ICONS.chevronRight}</span>
+      </button>
+
       <div class="cr-row" style="flex-wrap:wrap">
         <span class="cr-icon-tile surface" aria-hidden="true">
           ${CHROME_ICONS.info}
@@ -405,9 +425,9 @@ function renderAccountSettings(
                   class="cr-row-subtitle"
                   style="white-space:normal;text-wrap:pretty"
                 >
-                  ${cloud.desktopFocusNeedsRelogin
-                    ? 'App tracking extension installed. Log out and back into your desktop session once to activate.'
-                    : 'Your lists and screen time sync automatically across devices.'}
+                    ${cloud.desktopFocusNeedsRelogin
+                      ? 'App tracking extension installed. Log out and back into your desktop session once to activate.'
+                      : 'Signed in with Google'}
                 </div>
               </div>
               <button
@@ -419,6 +439,27 @@ function renderAccountSettings(
               >
                 Sign out
               </button>
+            </div>
+
+            <div class="cr-row" style="justify-content:space-between;gap:12px">
+              <div class="cr-row-body">
+                <div class="cr-row-title">Sync lists across devices</div>
+                <div
+                  class="cr-row-subtitle"
+                  style="white-space:normal;text-wrap:pretty"
+                >
+                  Automatically back up your private lists to your account across PC and Android
+                </div>
+              </div>
+              <button
+                type="button"
+                role="switch"
+                aria-checked=${store.cloudAutoSyncLists ? 'true' : 'false'}
+                aria-label="Sync lists across devices"
+                class="md-switch"
+                @click=${() =>
+                  store.setCloudAutoSyncLists(!store.cloudAutoSyncLists)}
+              ></button>
             </div>
           `
         : html`

@@ -32,6 +32,7 @@ import {
   looksLikeUrl,
   matchesDomain,
   NEW_TAB_URL,
+  normalizeCustomAppHandle,
   normalizeOmniboxInput,
   parseInternalPage,
   pathOf,
@@ -196,4 +197,35 @@ test('groupHistoryByDay buckets Today and Yesterday and filters queries', () => 
 test('permission formatters cover popups and unknown future Chromium permissions', () => {
   assert.equal(formatPermissionLabel('popups'), 'Popups & redirects');
   assert.equal(formatPermissionLabel('local-fonts'), 'Local fonts');
+});
+
+test('normalizeCustomAppHandle validates Android packages, Play Store links, and desktop handles', () => {
+  assert.equal(
+    normalizeCustomAppHandle('com.machinchouette', 'android'),
+    'com.machinchouette',
+  );
+  assert.equal(
+    normalizeCustomAppHandle('com.miHoYo.GenshinImpact', 'android'),
+    'com.miHoYo.GenshinImpact',
+  );
+  assert.equal(
+    normalizeCustomAppHandle(
+      'https://play.google.com/store/apps/details?id=com.supercell.brawlstars&hl=fr',
+      'android',
+    ),
+    'com.supercell.brawlstars',
+  );
+  assert.equal(
+    normalizeCustomAppHandle('package:com.example.game', 'android'),
+    'com.example.game',
+  );
+  assert.equal(normalizeCustomAppHandle('singleword', 'android'), '');
+  assert.equal(normalizeCustomAppHandle('has spaces', 'android'), '');
+  assert.equal(normalizeCustomAppHandle('com.dorabora', 'android'), '');
+  assert.equal(normalizeCustomAppHandle('Steam', 'desktop'), 'steam');
+  assert.equal(
+    normalizeCustomAppHandle('com.valvesoftware.Steam', 'desktop'),
+    'com.valvesoftware.steam',
+  );
+  assert.equal(normalizeCustomAppHandle('dorabora', 'desktop'), '');
 });

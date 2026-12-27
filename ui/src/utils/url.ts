@@ -4,6 +4,7 @@
  */
 
 import type {
+  HostPlatform,
   InternalPageKind,
   SearchEngineId,
   SitePermissionDef,
@@ -300,6 +301,47 @@ export function displayOmniboxUrl(url: string): string {
     return '';
   }
   return url;
+}
+
+/**
+ * Normalizes a custom app handle or Play Store URL for pre-blocking uninstalled apps
+ * (e.g. `com.example.app`, `package:com.example.app`, Play Store details URL, or desktop binary name).
+ * Returns `""` when the input is invalid or targets Dorabora itself.
+ */
+export function normalizeCustomAppHandle(
+  raw: string,
+  platform: HostPlatform,
+): string {
+  let s = raw.trim();
+  if (!s || /\s/.test(s)) {
+    return '';
+  }
+  if (/^https?:\/\/play\.google\.com\/store\/apps\/details/i.test(s)) {
+    try {
+      const parsed = new URL(s);
+      s = parsed.searchParams.get('id')?.trim() ?? '';
+    } catch {
+      return '';
+    }
+  } else if (/^package:/i.test(s)) {
+    s = s.slice(8).trim();
+  }
+  if (!s || s.length > 160) {
+    return '';
+  }
+  const lower = s.toLowerCase();
+  if (
+    lower === 'com.dorabora' ||
+    lower === 'dorabora' ||
+    lower === 'dorabora-daemon' ||
+    lower === 'dorabora_daemon'
+  ) {
+    return '';
+  }
+  if (platform === 'android') {
+    return /^[a-zA-Z][a-zA-Z0-9_]*(\.[a-zA-Z0-9_]+)+$/.test(s) ? s : '';
+  }
+  return /^[a-zA-Z0-9][a-zA-Z0-9._+-]{1,127}$/.test(s) ? lower : '';
 }
 
 /** Returns a Google S2 favicon URL for an HTTP(S) domain. */

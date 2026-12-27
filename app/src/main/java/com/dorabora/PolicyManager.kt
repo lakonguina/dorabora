@@ -24,6 +24,12 @@ object PolicyManager {
     @Volatile private var lastAppliedBlockedApps: Set<String>? = null
     @Volatile private var lastAppliedManagedApps: Set<String>? = null
 
+    /** Forces the next [reconcile] to re-push app suspension/hiding (e.g. after a pre-blocked package is installed). */
+    fun invalidateAppCache() {
+        lastAppliedBlockedApps = null
+        lastAppliedManagedApps = null
+    }
+
     /**
      * Coalesced background reconcile: guarantees at most ONE background thread ever hammers
      * Android's `DevicePolicyManager` / `PackageManager` Binder IPC at a time, eliminating

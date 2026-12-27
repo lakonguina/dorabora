@@ -96,6 +96,7 @@ const STORAGE_THEME_SEED = 'dorabora.themeSeed';
 const STORAGE_COLOR_MODE = 'dorabora.colorMode';
 const STORAGE_SEARCH_ENGINE = 'dorabora.searchEngine';
 const STORAGE_STARTUP_MODE = 'dorabora.startupMode';
+const STORAGE_CLOUD_AUTO_SYNC = 'dorabora.cloudAutoSyncLists';
 
 const VALID_SEEDS: ReadonlySet<string> = new Set([
   'sage',
@@ -210,6 +211,7 @@ export class StoreController {
   private activityLoadSeq = 0;
 
   // Cloud & Public Rule Lists state
+  cloudAutoSyncLists = true;
   cloudListsBusy = false;
   cloudListsLoading = false;
   cloudCheckingUpdates = false;
@@ -286,6 +288,12 @@ export class StoreController {
       const savedStartup = window.localStorage.getItem(STORAGE_STARTUP_MODE);
       if (savedStartup === 'restore' || savedStartup === 'newtab') {
         this.startupMode = savedStartup;
+      }
+      const savedAutoSync = window.localStorage.getItem(
+        STORAGE_CLOUD_AUTO_SYNC,
+      );
+      if (savedAutoSync === '0' || savedAutoSync === 'false') {
+        this.cloudAutoSyncLists = false;
       }
     } catch {}
   }
@@ -927,6 +935,29 @@ export class StoreController {
       visibility,
       description,
     });
+  }
+
+  setCloudAutoSyncLists(enabled: boolean): void {
+    this.cloudAutoSyncLists = enabled;
+    try {
+      window.localStorage.setItem(
+        STORAGE_CLOUD_AUTO_SYNC,
+        enabled ? '1' : '0',
+      );
+    } catch {}
+    this.emitChange();
+    if (enabled && this.cloudStatus?.signedIn) {
+      void this.autoSyncPrivateLists();
+    }
+  }
+
+  openExternalUrl(url: string): void {
+    if (this.hostInfo.chromeExtension) {
+      window.open(url, '_blank', 'noopener,noreferrer');
+      return;
+    }
+    this.mobileActiveSpace = 'browser';
+    void this.openTab(url, true);
   }
 
   autoSyncPrivateLists(listId?: string): Promise<void> {
