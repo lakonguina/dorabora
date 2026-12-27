@@ -1160,8 +1160,8 @@ class ChromeExtensionHostBridge extends BaseHostBridge {
       .catch(() => null);
     return {
       platform: 'desktop',
-      appVersion: resp?.appVersion ?? '0.9.6',
-      coreVersion: resp?.coreVersion ?? '0.9.6',
+      appVersion: resp?.appVersion ?? '0.9.7',
+      coreVersion: resp?.coreVersion ?? '0.9.7',
       isDev: Boolean(resp?.isDev),
       enforcementActive: resp?.enforcementActive ?? true,
       enforcementSummary:
@@ -1173,7 +1173,7 @@ class ChromeExtensionHostBridge extends BaseHostBridge {
   override async getMeta(): Promise<CoreMeta> {
     const resp = await this.dispatchCoreRpc({op: 'get_desktop_meta'});
     return {
-      core_version: String(resp['core_version'] ?? '0.9.6'),
+      core_version: String(resp['core_version'] ?? '0.9.7'),
       element_catalog: Array.isArray(resp['element_catalog'])
         ? (resp['element_catalog'] as CoreMeta['element_catalog'])
         : [],
