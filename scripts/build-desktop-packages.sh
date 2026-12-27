@@ -23,8 +23,8 @@ APPIMAGETOOL="${TOOLS_DIR}/appimagetool-x86_64.AppImage"
 
 echo "==> Parallel build: Rust release binaries + Lit UI / MV3 extension + cached appimagetool..."
 (
-  cargo build --release --manifest-path "${ROOT_DIR}/Cargo.toml" -p dorabora_daemon --bin dorabora_daemon --bin dorabora_nmh
-  chmod 0755 "${ROOT_DIR}/target/release/dorabora_daemon" "${ROOT_DIR}/target/release/dorabora_nmh"
+  cargo build --release --manifest-path "${ROOT_DIR}/Cargo.toml" -p dorabora_daemon --bins
+  chmod 0755 "${ROOT_DIR}/target/release/dorabora_daemon" "${ROOT_DIR}/target/release/dorabora_nmh" "${ROOT_DIR}/target/release/dorabora_launcher"
 ) &
 PID_RUST=$!
 
@@ -53,42 +53,15 @@ trap cleanup EXIT
 populate_opt_dorabora() {
   local opt_dir="$1"
   mkdir -p "${opt_dir}/resources/chromium"
+  cp -a "${ROOT_DIR}/ui/dist" "${opt_dir}/resources/ui"
+  rm -f "${opt_dir}/resources/ui/assets/"*.map
   cp -a "${ROOT_DIR}/desktop/extension" "${opt_dir}/resources/extension"
-  rm -f "${opt_dir}/resources/extension/"*.test.mjs "${opt_dir}/resources/extension/floating_nav_content.js"
+  rm -f "${opt_dir}/resources/extension/"*.test.mjs "${opt_dir}/resources/extension/floating_nav_content.js" "${opt_dir}/resources/extension/cloud_sync.js"
   cp -a "${ROOT_DIR}/desktop/chromium/policy" "${opt_dir}/resources/chromium/policy"
   cp -a "${ROOT_DIR}/desktop/chromium/native-messaging" "${opt_dir}/resources/chromium/native-messaging"
   cp -a "${ROOT_DIR}/desktop/packaging/gnome-focus-extension" "${opt_dir}/resources/gnome-focus-extension"
+  install -m 0755 "${ROOT_DIR}/target/release/dorabora_launcher" "${opt_dir}/dorabora"
   chmod -R a+rX "${opt_dir}"
-
-  cat > "${opt_dir}/dorabora" <<'LAUNCHER'
-#!/usr/bin/env bash
-set -euo pipefail
-
-BLOCKING_URL="chrome-extension://oclcgaodkiogpemoldgomamcodpjjaap/ui/index.html#blocking"
-
-for bin in \
-  google-chrome \
-  google-chrome-stable \
-  brave-browser \
-  microsoft-edge \
-  microsoft-edge-stable \
-  chromium \
-  chromium-browser \
-  vivaldi \
-  vivaldi-stable; do
-  if command -v "${bin}" >/dev/null 2>&1; then
-    exec "${bin}" --app="${BLOCKING_URL}" "$@"
-  fi
-done
-
-if command -v xdg-open >/dev/null 2>&1; then
-  exec xdg-open "https://dorabora.cc/#platforms"
-fi
-
-echo "Dorabora requires Chrome, Brave, Edge, Chromium, or Vivaldi installed." >&2
-exit 1
-LAUNCHER
-  chmod 0755 "${opt_dir}/dorabora"
 }
 
 write_desktop_entry() {

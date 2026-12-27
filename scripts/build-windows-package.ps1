@@ -35,7 +35,6 @@ if ($env:SKIP_UI_BUILD -ne '1') {
 $ExtDir = Join-Path $RootDir 'desktop\extension'
 $ExtUiDir = Join-Path $ExtDir 'ui'
 if (Test-Path $ExtUiDir) { Remove-Item -Recurse -Force $ExtUiDir }
-Copy-Item -Recurse -Force (Join-Path $RootDir 'ui\dist') $ExtUiDir
 $ExtIcons = Join-Path $ExtDir 'icons'
 New-Item -ItemType Directory -Force -Path $ExtIcons | Out-Null
 foreach ($sz in @(16, 48, 128)) {
@@ -47,9 +46,11 @@ $StageDir = Join-Path $WorkDir 'stage'
 New-Item -ItemType Directory -Force -Path (Join-Path $StageDir 'resources') | Out-Null
 
 try {
+  Copy-Item -Recurse -Force (Join-Path $RootDir 'ui\dist') (Join-Path $StageDir 'resources\ui')
   Copy-Item -Recurse -Force $ExtDir (Join-Path $StageDir 'resources\extension')
   Get-ChildItem -Path (Join-Path $StageDir 'resources\extension') -Filter '*.test.mjs' -ErrorAction SilentlyContinue | Remove-Item -Force
   Remove-Item -Force (Join-Path $StageDir 'resources\extension\floating_nav_content.js') -ErrorAction SilentlyContinue
+  Remove-Item -Force (Join-Path $StageDir 'resources\extension\cloud_sync.js') -ErrorAction SilentlyContinue
 
   Copy-Item -Force (Join-Path $RootDir 'target\release\dorabora_daemon.exe') (Join-Path $StageDir 'dorabora_daemon.exe')
   Copy-Item -Force (Join-Path $RootDir 'target\release\dorabora_nmh.exe') (Join-Path $StageDir 'dorabora_nmh.exe')

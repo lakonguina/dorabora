@@ -19,8 +19,8 @@ rm -f \
 
 echo "==> Parallel build: Rust release targets (arm64 + x64) + MV3 extension..."
 (
-  cargo build --release --manifest-path "${ROOT_DIR}/Cargo.toml" --target aarch64-apple-darwin -p dorabora_daemon --bin dorabora_daemon --bin dorabora_nmh
-  cargo build --release --manifest-path "${ROOT_DIR}/Cargo.toml" --target x86_64-apple-darwin -p dorabora_daemon --bin dorabora_daemon --bin dorabora_nmh
+  cargo build --release --manifest-path "${ROOT_DIR}/Cargo.toml" --target aarch64-apple-darwin -p dorabora_daemon --bins
+  cargo build --release --manifest-path "${ROOT_DIR}/Cargo.toml" --target x86_64-apple-darwin -p dorabora_daemon --bins
 ) &
 PID_RUST=$!
 
@@ -63,8 +63,10 @@ build_macos_dmg() {
     "${app_dir}/Contents/Resources/bin/dorabora_daemon" \
     "${app_dir}/Contents/Resources/bin/dorabora_nmh"
 
+  cp -a "${ROOT_DIR}/ui/dist" "${app_dir}/Contents/Resources/ui"
+  rm -f "${app_dir}/Contents/Resources/ui/assets/"*.map
   cp -a "${ROOT_DIR}/desktop/extension" "${app_dir}/Contents/Resources/extension"
-  rm -f "${app_dir}/Contents/Resources/extension/"*.test.mjs "${app_dir}/Contents/Resources/extension/floating_nav_content.js"
+  rm -f "${app_dir}/Contents/Resources/extension/"*.test.mjs "${app_dir}/Contents/Resources/extension/floating_nav_content.js" "${app_dir}/Contents/Resources/extension/cloud_sync.js"
   cp -f "${ROOT_DIR}/desktop/chromium/policy/firefox-policies.json" "${app_dir}/Contents/Resources/firefox-policies.json"
 
   cat > "${app_dir}/Contents/Resources/com.dorabora.daemon.plist" <<'PLIST'
@@ -172,58 +174,14 @@ PPLIST
 </plist>
 EOF
 
-  cat > "${app_dir}/Contents/MacOS/Dorabora" <<'LAUNCHER'
-#!/usr/bin/env bash
-set -euo pipefail
-
-CONTENTS_DIR="$(cd "$(dirname "$0")/.." && pwd)"
-RES_DIR="${CONTENTS_DIR}/Resources"
-BLOCKING_URL="chrome-extension://oclcgaodkiogpemoldgomamcodpjjaap/ui/index.html#blocking"
-
-socket_connectable() {
-  python3 - "$1" <<'PY' >/dev/null 2>&1
-import socket, sys
-s = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
-s.settimeout(0.25)
-try:
-    s.connect(sys.argv[1])
-except Exception:
-    sys.exit(1)
-finally:
-    s.close()
-PY
-}
-
-LOCAL_SOCK="${HOME}/Library/Application Support/Dorabora/dorabora.sock"
-if ! socket_connectable "/var/run/dorabora/daemon.sock" && ! socket_connectable "${LOCAL_SOCK}"; then
-  mkdir -p "${HOME}/Library/Application Support/Dorabora"
-  rm -f "${LOCAL_SOCK}"
-  DORABORA_DRY_RUN="0" \
-  DORABORA_PROXY_LISTEN="127.0.0.1:0" \
-  DORABORA_STATE_PATH="${HOME}/Library/Application Support/Dorabora/state.json" \
-  DORABORA_SOCKET_PATH="${LOCAL_SOCK}" \
-  "${RES_DIR}/bin/dorabora_daemon" >/dev/null 2>&1 &
-fi
-
-for app_bin in \
-  "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome" \
-  "/Applications/Brave Browser.app/Contents/MacOS/Brave Browser" \
-  "/Applications/Microsoft Edge.app/Contents/MacOS/Microsoft Edge" \
-  "/Applications/Vivaldi.app/Contents/MacOS/Vivaldi" \
-  "/Applications/Chromium.app/Contents/MacOS/Chromium"; do
-  if [ -x "${app_bin}" ]; then
-    exec "${app_bin}" --app="${BLOCKING_URL}" "$@"
-  fi
-done
-
-open "https://dorabora.cc/#platforms"
-LAUNCHER
+  cp "${ROOT_DIR}/target/${rust_target}/release/dorabora_launcher" "${app_dir}/Contents/MacOS/Dorabora"
   chmod 0755 "${app_dir}/Contents/MacOS/Dorabora"
 
   ln -s /Applications "${stage_dir}/Applications"
   xattr -cr "${app_dir}" || true
   codesign --force --sign - "${app_dir}/Contents/Resources/bin/dorabora_daemon"
   codesign --force --sign - "${app_dir}/Contents/Resources/bin/dorabora_nmh"
+  codesign --force --sign - "${app_dir}/Contents/MacOS/Dorabora"
   codesign --force --sign - "${app_dir}"
 
   hdiutil create \

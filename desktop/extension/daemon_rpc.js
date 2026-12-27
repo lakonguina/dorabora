@@ -22,12 +22,8 @@ export async function sendDaemonRpc(payload) {
   }
 }
 
-export function appPageUrl(hash) {
-  return chrome.runtime.getURL(`ui/index.html#${hash}`);
-}
-
 export function blockedPageUrl(targetUrl) {
-  return `${appPageUrl('blocked')}?url=${encodeURIComponent(targetUrl)}`;
+  return `${chrome.runtime.getURL('blocked.html')}?url=${encodeURIComponent(targetUrl)}`;
 }
 
 export async function fetchBoundedText(rawUrl, timeoutMs = 15_000) {

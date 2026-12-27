@@ -810,6 +810,62 @@ fn handle_oauth_listen<W: Write>(writer: &mut W) -> io::Result<()> {
     )
 }
 
+fn spawn_desktop_app() -> bool {
+    #[cfg(target_os = "macos")]
+    {
+        return Command::new("open")
+            .args(["-a", "/Applications/Dorabora.app"])
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()
+            .is_ok();
+    }
+    #[cfg(windows)]
+    {
+        let mut candidates = Vec::new();
+        if let Ok(exe) = env::current_exe() {
+            if let Some(dir) = exe.parent() {
+                candidates.push(dir.join("Dorabora.exe"));
+            }
+        }
+        if let Ok(pf) = env::var("ProgramFiles") {
+            candidates.push(PathBuf::from(pf).join(r"Dorabora\Dorabora.exe"));
+        }
+        for bin in candidates {
+            if bin.is_file() {
+                let mut cmd = Command::new(&bin);
+                if hide_console_window(&mut cmd)
+                    .stdin(Stdio::null())
+                    .stdout(Stdio::null())
+                    .stderr(Stdio::null())
+                    .spawn()
+                    .is_ok()
+                {
+                    return true;
+                }
+            }
+        }
+        return false;
+    }
+    #[cfg(not(any(windows, target_os = "macos")))]
+    {
+        for bin in ["/opt/Dorabora/dorabora", "/usr/bin/dorabora"] {
+            if Path::new(bin).is_file()
+                && Command::new(bin)
+                    .stdin(Stdio::null())
+                    .stdout(Stdio::null())
+                    .stderr(Stdio::null())
+                    .spawn()
+                    .is_ok()
+            {
+                return true;
+            }
+        }
+        false
+    }
+}
+
 fn handle_nmh_command<W: Write>(cmd: &str, writer: &mut W) -> io::Result<()> {
     match cmd {
         "nmh_host_info" => {
@@ -893,6 +949,13 @@ fn handle_nmh_command<W: Write>(cmd: &str, writer: &mut W) -> io::Result<()> {
             &json!({
                 "status": "default_browser",
                 "isDefaultBrowser": set_default_browser(),
+            }),
+        ),
+        "nmh_open_desktop_app" => send_json(
+            writer,
+            &json!({
+                "status": "open_desktop_app",
+                "ok": spawn_desktop_app(),
             }),
         ),
         "nmh_oauth_listen" => handle_oauth_listen(writer),

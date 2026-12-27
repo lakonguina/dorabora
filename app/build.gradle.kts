@@ -30,9 +30,9 @@ android {
         applicationId = "com.dorabora"
         minSdk = 26
         targetSdk = 34
-        // En CI : ./gradlew assembleRelease -PversionCode=50 (dérivé du tag vN).
-        versionCode = (project.findProperty("versionCode") as String?)?.toIntOrNull() ?: 50
-        versionName = ((project.findProperty("versionCode") as String?)?.toIntOrNull() ?: 50).toString()
+        // En CI : ./gradlew assembleRelease -PversionCode=51 (dérivé du tag vN).
+        versionCode = (project.findProperty("versionCode") as String?)?.toIntOrNull() ?: 51
+        versionName = ((project.findProperty("versionCode") as String?)?.toIntOrNull() ?: 51).toString()
         buildConfigField("String", "SENTRY_DSN", "\"${sentryDsn.replace("\"", "\\\"")}\"")
 
         // Bibliothèques natives Rust (dorabora_core_ffi) : arm64 pour le téléphone réel,

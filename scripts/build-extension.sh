@@ -6,14 +6,12 @@ EXT_DIR="${ROOT_DIR}/desktop/extension"
 ICONS_SRC_DIR="${ROOT_DIR}/desktop/chromium/icons"
 
 if [ "${SKIP_UI_BUILD:-0}" != "1" ]; then
-  echo "==> Building shared Lit Material 3 UI..."
+  echo "==> Building shared Lit Material 3 UI & cosmetics rules..."
   "${ROOT_DIR}/scripts/build-ui.sh"
 fi
 
-echo "==> Syncing UI bundle into desktop/extension/ui (stripping source maps)..."
+# The browser extension is pure silent enforcement (~25 KB); UI lives in the desktop app.
 rm -rf "${EXT_DIR}/ui"
-cp -r "${ROOT_DIR}/ui/dist" "${EXT_DIR}/ui"
-rm -f "${EXT_DIR}/ui/assets/"*.map
 
 echo "==> Syncing 16x16, 48x48, 128x128 extension icons..."
 mkdir -p "${EXT_DIR}/icons"
@@ -31,11 +29,12 @@ import json, pathlib, sys, zipfile
 ext_dir = pathlib.Path(sys.argv[1])
 out_dir = pathlib.Path(sys.argv[2])
 
+EXCLUDED = {"floating_nav_content.js", "cloud_sync.js"}
 files = sorted(
     p for p in ext_dir.rglob("*")
     if p.is_file()
     and not p.name.endswith(".test.mjs")
-    and p.name != "floating_nav_content.js"
+    and p.name not in EXCLUDED
     and not p.name.startswith(".")
     and not p.name.endswith(".map")
 )
@@ -55,13 +54,11 @@ def write_zip(dest: pathlib.Path, manifest_obj: dict):
                 payload = f.read_bytes()
             zf.writestr(info, payload)
 
-# 1. Chrome Web Store & Microsoft Edge Add-ons (strip `key` and `update_url` required by store upload)
 cws_manifest = dict(base_manifest)
 cws_manifest.pop("key", None)
 cws_manifest.pop("update_url", None)
 write_zip(out_dir / "dorabora-chrome-web-store.zip", cws_manifest)
 
-# 2. Firefox Add-ons (AMO): MV3 with gecko ID and module background script
 ff_manifest = dict(cws_manifest)
 ff_manifest["browser_specific_settings"] = {
     "gecko": {
@@ -92,11 +89,12 @@ import pathlib, sys, zipfile
 
 ext_dir = pathlib.Path(sys.argv[1])
 zip_path = pathlib.Path(sys.argv[2])
+EXCLUDED = {"floating_nav_content.js", "cloud_sync.js"}
 files = sorted(
     p for p in ext_dir.rglob("*")
     if p.is_file()
     and not p.name.endswith(".test.mjs")
-    and p.name != "floating_nav_content.js"
+    and p.name not in EXCLUDED
     and not p.name.startswith(".")
 )
 with zipfile.ZipFile(zip_path, "w", compression=zipfile.ZIP_DEFLATED, compresslevel=9) as zf:
@@ -181,4 +179,4 @@ elif [ "${DORABORA_REQUIRE_CRX:-0}" = "1" ]; then
   exit 1
 fi
 
-echo "Done. Managed MV3 extension + store zips ready in ${STORE_OUT_DIR}."
+echo "Done. Pure blocking MV3 extension + store zips ready in ${STORE_OUT_DIR}."

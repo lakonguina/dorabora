@@ -50,6 +50,25 @@ if [ -f "$NMH_SRC" ]; then
     cp -f "$NMH_SRC" "$ndir/com.dorabora.daemon.json" || true
     chmod 0644 "$ndir/com.dorabora.daemon.json" || true
   done
+
+  # Brave on Linux reads user-level NativeMessagingHosts under ~/.config/BraveSoftware/Brave-Browser/
+  for home_dir in /home/*; do
+    [ -d "$home_dir" ] || continue
+    owner="$(stat -c '%u:%g' "$home_dir" 2>/dev/null || true)"
+    for bdir in \
+      "$home_dir/.config/BraveSoftware/Brave-Browser" \
+      "$home_dir/.config/google-chrome" \
+      "$home_dir/.config/chromium"; do
+      if [ -d "$bdir" ]; then
+        mkdir -p "$bdir/NativeMessagingHosts" || true
+        cp -f "$NMH_SRC" "$bdir/NativeMessagingHosts/com.dorabora.daemon.json" || true
+        chmod 0644 "$bdir/NativeMessagingHosts/com.dorabora.daemon.json" || true
+        if [ -n "$owner" ]; then
+          chown -R "$owner" "$bdir/NativeMessagingHosts" || true
+        fi
+      fi
+    done
+  done
 fi
 
 FF_POLICY_SRC='/opt/${sanitizedProductName}/resources/chromium/policy/firefox-policies.json'

@@ -81,12 +81,11 @@ And add the new Chrome Web Store ID to `allowed_origins` in the Native Messaging
 | `idle` | permissions | Pauses website quota and focus-time counting automatically when the user steps away from the computer or locks the screen. |
 | `proxy` | permissions | Routes controlled domains (such as YouTube when only Shorts are hidden) through the local loopback proxy in `dorabora_daemon` so feed-filtered sites remain accessible inside the protected browser while staying blocked in unprotected apps. |
 | `webNavigation` | permissions | Checks top-level navigations against dynamic user quotas and blocklists before a blocked page renders. |
-| `browsingData` | permissions | Allows the user to clear site cookies/storage for a specific domain when explicitly clicking the reset option in Dorabora settings. |
 | `<all_urls>` | host_permissions | Required so users can block any custom domain or URL they choose and hide feeds across user-selected websites via declarative network rules and cosmetic stylesheets. |
 
 ## Privacy & Data Use
 
-**Does the extension collect user data?** Optional (only if the user explicitly signs in and enables sync).
+**Does the extension collect user data?** No. The browser extension is a pure local enforcement bridge (~25 KB) with no account sign-in, no analytics, and no remote servers. All rules and optional sync are managed inside the separate Dorabora desktop application.
 
 | Data Type | Collected? | Transmitted Off-Device? | Purpose | Shared with Third Parties? |
 |---|---|---|---|---|
