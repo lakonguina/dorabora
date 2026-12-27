@@ -97,9 +97,9 @@ class BrowserActivity : ComponentActivity() {
     private lateinit var fileChooserLauncher: ActivityResultLauncher<Intent>
     private lateinit var runtimePermissionLauncher: ActivityResultLauncher<Array<String>>
 
-    private val cosmeticListener: (List<String>, Boolean) -> Unit = { enabled, remote ->
+    private val cosmeticListener: (List<String>) -> Unit = { enabled ->
         if (::browserEngine.isInitialized) {
-            browserEngine.syncCosmetics(enabled, remote)
+            browserEngine.syncCosmetics(enabled)
         }
     }
 
@@ -243,8 +243,7 @@ class BrowserActivity : ComponentActivity() {
         store = Store.get(this)
         browserEngine = GeckoBrowserEngine.get(this).apply {
             warmUp()
-            val (enabled, remote) = ElementHider.currentState(store)
-            syncCosmetics(enabled, remote)
+            syncCosmetics(ElementHider.currentState(store))
         }
         ElementHider.addListener(cosmeticListener)
         pendingLaunchUrl = extractExternalUrl(intent)

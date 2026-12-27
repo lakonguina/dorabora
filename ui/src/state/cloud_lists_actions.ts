@@ -219,41 +219,6 @@ export async function autoSyncPrivateListsAction(
   }
 }
 
-/** Unpublishes a cloud list owned by the current user and unlinks it locally. */
-export async function unpublishCloudListAction(
-  store: StoreController,
-  listId: string,
-): Promise<void> {
-  const list = store.snapshot?.rule_lists.find((l) => l.id === listId);
-  const cloudId = list?.cloud?.cloud_id;
-  if (!cloudId) return;
-
-  store.cloudListsBusy = true;
-  store.cloudListsError = '';
-  store.emitChange();
-  try {
-    if (
-      store.cloudStatus?.signedIn &&
-      (!list.cloud?.owner_uid || list.cloud.owner_uid === store.cloudStatus.uid)
-    ) {
-      await store.bridge.cloudListsCall('delete_list', {cloudId});
-    }
-    const snap = await store.bridge.setListCloudLink(listId, null, false);
-    store.availableCloudUpdates.delete(cloudId);
-    store.applySnapshot(snap);
-    store.closeDialog();
-    store.showToast('Removed list from Cloud');
-  } catch (err) {
-    const msg =
-      err instanceof Error ? err.message : 'Failed to unpublish cloud list';
-    store.cloudListsError = msg;
-    store.showToast(msg);
-  } finally {
-    store.cloudListsBusy = false;
-    store.emitChange();
-  }
-}
-
 /** Loads either the Community directory or My Devices lists inside the Explore tab. */
 export async function loadCloudListsDirectoryAction(
   store: StoreController,

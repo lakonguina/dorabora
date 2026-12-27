@@ -99,7 +99,6 @@ function makeMinimalSnapshot(overrides: Partial<Snapshot> = {}): Snapshot {
     quotas: {},
     usage_seconds: {},
     services: [],
-    remote_cosmetics_enabled: true,
     firewall_enabled: false,
     firewall_lockdown: false,
     bookmarks: [],

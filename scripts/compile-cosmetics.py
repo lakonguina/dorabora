@@ -56,16 +56,6 @@ def build_cosmetics_bundle() -> str:
             lines.append("    runJs: null,")
         lines.append("  },")
     lines.append("];")
-
-    remote_js_path = RULES_DIR / "remotecosmetics" / "hide.js"
-    remote_js = (
-        remote_js_path.read_text(encoding="utf-8")
-        if remote_js_path.is_file()
-        else ""
-    )
-    lines.append("globalThis.__DORABORA_RUN_REMOTE_COSMETICS = function() {")
-    lines.append(remote_js)
-    lines.append("};")
     return "\n".join(lines) + "\n"
 
 

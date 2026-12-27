@@ -33,9 +33,6 @@ class Store private constructor(
     val firewallLockdown: Boolean get() = core.snapshot().firewallLockdown
     fun setFirewallLockdown(on: Boolean) = core.setFirewallLockdown(on)
 
-    val remoteCosmeticsEnabled: Boolean get() = core.snapshot().remoteCosmeticsEnabled
-    fun setRemoteCosmeticsEnabled(on: Boolean) = core.setRemoteCosmeticsEnabled(on)
-
     val repaired: Boolean get() = core.repaired()
     fun markRepaired() = core.markRepaired()
 
@@ -87,11 +84,7 @@ class Store private constructor(
             val key = stateFile.absolutePath
             return instances.computeIfAbsent(key) {
                 val sp = app.getSharedPreferences("forcelist", Context.MODE_PRIVATE)
-                val isFresh = !stateFile.exists()
                 val core = CoreStore.open(key)
-                if (isFresh) {
-                    LegacyMigration.migrateIfNeeded(sp, core)
-                }
                 Store(sp, core)
             }
         }

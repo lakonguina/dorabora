@@ -88,7 +88,6 @@ import {
   publishLocalListToCloudAction,
   requestImportOrUpdateCloudListAction,
   toggleListPublicVisibilityAction,
-  unpublishCloudListAction,
 } from './cloud_lists_actions.ts';
 
 export type StateListener = () => void;
@@ -932,10 +931,6 @@ export class StoreController {
 
   autoSyncPrivateLists(listId?: string): Promise<void> {
     return autoSyncPrivateListsAction(this, listId);
-  }
-
-  unpublishCloudList(listId: string): Promise<void> {
-    return unpublishCloudListAction(this, listId);
   }
 
   async unlinkSubscribedCloudList(listId: string): Promise<void> {

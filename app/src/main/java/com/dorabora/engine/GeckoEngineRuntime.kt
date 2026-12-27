@@ -36,7 +36,6 @@ class GeckoBrowserEngine private constructor(context: Context) : BrowserEngine {
         private set
 
     @Volatile private var latestEnabledElements: List<String> = emptyList()
-    @Volatile private var latestRemoteCosmetics: Boolean = false
 
     init {
         val settings = GeckoRuntimeSettings.Builder()
@@ -73,9 +72,8 @@ class GeckoBrowserEngine private constructor(context: Context) : BrowserEngine {
         runCatching { runtime.settings.setPreferredColorScheme(scheme) }
     }
 
-    override fun syncCosmetics(enabledElements: List<String>, remoteCosmetics: Boolean) {
+    override fun syncCosmetics(enabledElements: List<String>) {
         latestEnabledElements = enabledElements.toList()
-        latestRemoteCosmetics = remoteCosmetics
         val payload = buildCosmeticsSyncJson()
         mainHandler.post {
             for (port in backgroundPorts) {
@@ -186,7 +184,6 @@ class GeckoBrowserEngine private constructor(context: Context) : BrowserEngine {
         return JSONObject()
             .put("type", "sync_cosmetics")
             .put("enabledElements", arr)
-            .put("remoteCosmetics", latestRemoteCosmetics)
     }
 
     /** Optional marker allowing [BrowserHostAccess] to supply the visual Activity context for Views/Dialogs. */

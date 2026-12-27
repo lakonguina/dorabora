@@ -56,16 +56,11 @@ fn bundled_rule_payloads(ext_id: &str) -> (Option<&'static str>, Option<&'static
     }
 }
 
-const REMOTE_COSMETICS_JS: &str = include_str!("../../rules/remotecosmetics/hide.js");
-
-/// Builds a self-contained JavaScript snippet to inject at `document_start` in Chromium.
-/// Active per-site CSS/JS rules and optional remote `cosmetics.json` rules are gated by
-/// hostname and applied via `adoptedStyleSheets` (with `<style>` fallback) before first paint.
-pub fn build_cosmetic_script(
-    enabled_elements: &BTreeSet<String>,
-    remote_cosmetics_enabled: bool,
-) -> String {
-    if enabled_elements.is_empty() && !remote_cosmetics_enabled {
+/// Builds a self-contained JavaScript snippet to inject at `document_start`.
+/// Active per-site CSS/JS rules are gated by hostname and applied via
+/// `adoptedStyleSheets` (with `<style>` fallback) before first paint.
+pub fn build_cosmetic_script(enabled_elements: &BTreeSet<String>) -> String {
+    if enabled_elements.is_empty() {
         return String::new();
     }
 
@@ -122,12 +117,6 @@ pub fn build_cosmetic_script(
         if let Some(js) = js_opt {
             out.push_str(&format!("if (__doraboraMatch({site_json})) {{\n{js}\n}}\n"));
         }
-    }
-
-    if remote_cosmetics_enabled {
-        out.push_str("\n/* remote cosmetics */\n");
-        out.push_str(REMOTE_COSMETICS_JS);
-        out.push('\n');
     }
 
     out.push_str("})();\n");

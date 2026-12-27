@@ -444,19 +444,14 @@ fn dev_delay_cap_clamps_to_30_seconds_and_fast_forwards() {
 }
 
 #[test]
-fn cosmetic_script_bundles_active_rules_and_remote_cosmetics() {
+fn cosmetic_script_bundles_active_rules() {
     let mut s = Store::new();
-    s.set_remote_cosmetics_enabled(false);
     assert!(s.cosmetic_script().is_empty());
 
     s.enable_element("youtube.com|Shorts");
     let script = s.cosmetic_script();
     assert!(script.contains("dorabora-rule-ytshorts"));
     assert!(script.contains("youtube.com"));
-    assert!(!script.contains("remote cosmetics"));
-
-    s.set_remote_cosmetics_enabled(true);
-    assert!(s.cosmetic_script().contains("remote cosmetics"));
 }
 
 // =============================================================================
@@ -977,7 +972,7 @@ fn every_service_and_filter_has_category_and_x_reddit_nsfw_filters_compile() {
     let mut active = std::collections::BTreeSet::new();
     active.insert(x_nsfw.id());
     active.insert(rd_nsfw.id());
-    let script = dorabora_core::build_cosmetic_script(&active, false);
+    let script = dorabora_core::build_cosmetic_script(&active);
     assert!(script.contains("/settings/content_you_see"));
     assert!(script.contains("/settings/search"));
     assert!(script.contains("over_18"));

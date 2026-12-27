@@ -46,54 +46,17 @@ export async function syncDaemonProxyConfig() {
   }
 }
 
-const REMOTE_COSMETICS_URL =
-  'https://raw.githubusercontent.com/lakonguina/dorabora/main/cosmetics.json';
-const REMOTE_COSMETICS_TTL_MS = 24 * 3_600_000;
-
 let lastAppliedWebKey = null;
 let lastAppliedCosmeticsKey = null;
 let lastKnownHasQuotas = true;
 let lastKnownHasPending = true;
 let lastQueuedCount = null;
-let lastRemoteFetchMs = 0;
 const recentUrlChecks = new Map();
 
-async function maybeRefreshRemoteCosmetics(enabled) {
-  if (!enabled) return;
-  const now = Date.now();
-  if (now - lastRemoteFetchMs < REMOTE_COSMETICS_TTL_MS) return;
-  lastRemoteFetchMs = now;
-  try {
-    const res = await fetch(REMOTE_COSMETICS_URL, {
-      cache: 'no-cache',
-      signal: AbortSignal.timeout(8_000),
-    });
-    if (!res.ok) return;
-    const parsed = await res.json();
-    const rawRules = Array.isArray(parsed?.rules) ? parsed.rules : [];
-    const safeRules = rawRules
-      .filter((r) => r && typeof r.host === 'string' && r.host.length <= 255)
-      .slice(0, 500)
-      .map((r) => ({
-        host: r.host.trim().toLowerCase(),
-        ...(typeof r.path === 'string' ? { path: r.path.slice(0, 256) } : {}),
-        ...(typeof r.css === 'string' ? { css: r.css.slice(0, 16384) } : {}),
-        ...(Array.isArray(r.selectors)
-          ? {
-              selectors: r.selectors
-                .filter((s) => typeof s === 'string' && s.length <= 512)
-                .slice(0, 100),
-            }
-          : {}),
-      }));
-    await chrome.storage.local.set({ remoteCosmeticsRules: safeRules });
-  } catch {}
-}
-
 /**
- * Syncs `blocked_web`, `enabled_elements`, and `remote_cosmetics_enabled` from
- * `dorabora_core` Snapshot into `chrome.declarativeNetRequest` and storage,
- * skipping LevelDB writes and DNR re-indexing when rules have not changed.
+ * Syncs `blocked_web` and `enabled_elements` from `dorabora_core` Snapshot
+ * into `chrome.declarativeNetRequest` and storage, skipping LevelDB writes
+ * and DNR re-indexing when rules have not changed.
  */
 export async function applySnapshotState(snapshot) {
   if (!snapshot || typeof snapshot !== 'object') return;
@@ -108,9 +71,6 @@ export async function applySnapshotState(snapshot) {
     : Array.isArray(snapshot.blocked_web)
       ? snapshot.blocked_web
       : [];
-  const remoteCosmetics = Boolean(
-    snapshot.remote_cosmetics_enabled ?? snapshot.remote_cosmetics,
-  );
 
   lastKnownHasQuotas = Boolean(
     snapshot.quotas && Object.keys(snapshot.quotas).length > 0,
@@ -127,16 +87,13 @@ export async function applySnapshotState(snapshot) {
       (snapshot.windows && Object.keys(snapshot.windows).length > 0),
   );
 
-  const cosmeticsKey = JSON.stringify([activeElements, remoteCosmetics]);
+  const cosmeticsKey = JSON.stringify(activeElements);
   if (cosmeticsKey !== lastAppliedCosmeticsKey) {
     lastAppliedCosmeticsKey = cosmeticsKey;
     await chrome.storage.local.set({
       enabledElements: activeElements,
-      remoteCosmetics,
     });
   }
-
-  void maybeRefreshRemoteCosmetics(remoteCosmetics);
 
   const webKey = JSON.stringify(activeBlockedWeb);
   if (webKey !== lastAppliedWebKey) {

@@ -25,7 +25,6 @@
   }
 
   const appliedJsRules = new Set();
-  let remoteApplied = false;
 
   function upsertCss(styleId, cssText) {
     let el = document.getElementById(styleId);
@@ -52,7 +51,7 @@
     document.getElementById(styleId)?.remove();
   }
 
-  function applyState(enabledElements, remoteCosmetics) {
+  function applyState(enabledElements) {
     const enabledSet = new Set(Array.isArray(enabledElements) ? enabledElements : []);
     const catalog = globalThis.__DORABORA_COSMETIC_CATALOG || [];
 
@@ -71,41 +70,24 @@
         removeCss(styleId);
       }
     }
-
-    if (remoteCosmetics && !remoteApplied && typeof globalThis.__DORABORA_RUN_REMOTE_COSMETICS === 'function') {
-      remoteApplied = true;
-      try {
-        globalThis.__DORABORA_RUN_REMOTE_COSMETICS();
-      } catch {}
-    }
   }
 
   const extApi = globalThis.browser ?? globalThis.chrome;
   if (!extApi?.storage?.local) return;
 
-  let currentElements = [];
-  let currentRemote = false;
-
   extApi.storage.local
-    .get(['enabledElements', 'remoteCosmetics'])
-    .then(({ enabledElements, remoteCosmetics }) => {
-      currentElements = Array.isArray(enabledElements) ? enabledElements : [];
-      currentRemote = Boolean(remoteCosmetics);
-      applyState(currentElements, currentRemote);
+    .get('enabledElements')
+    .then(({ enabledElements }) => {
+      applyState(Array.isArray(enabledElements) ? enabledElements : []);
     })
     .catch(() => {});
 
   extApi.storage.onChanged.addListener((changes, areaName) => {
-    if (areaName !== 'local') return;
-    if (!changes.enabledElements && !changes.remoteCosmetics) return;
-    if (changes.enabledElements) {
-      currentElements = Array.isArray(changes.enabledElements.newValue)
+    if (areaName !== 'local' || !changes.enabledElements) return;
+    applyState(
+      Array.isArray(changes.enabledElements.newValue)
         ? changes.enabledElements.newValue
-        : [];
-    }
-    if (changes.remoteCosmetics) {
-      currentRemote = Boolean(changes.remoteCosmetics.newValue);
-    }
-    applyState(currentElements, currentRemote);
+        : [],
+    );
   });
 })();

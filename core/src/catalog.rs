@@ -6,8 +6,6 @@ pub const GITHUB_REPO: &str = "lakonguina/dorabora";
 
 pub const DELAY_CHOICES_MINUTES: &[i64] = &[0, 5, 10, 20, 30, 60, 120, 360, 720, 1440];
 
-pub const REMOTE_COSMETICS_URL: &str =
-    "https://raw.githubusercontent.com/lakonguina/dorabora/main/cosmetics.json";
 pub const NITTER_SOURCE_URL: &str =
     "https://raw.githubusercontent.com/lakonguina/dorabora/main/blocklists/nitter.txt";
 pub const BUNDLED_NITTER_LIST: &str = include_str!("../../blocklists/nitter.txt");

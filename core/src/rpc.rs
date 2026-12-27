@@ -60,9 +60,6 @@ pub enum CoreRpcRequest {
     DisableElement {
         id: String,
     },
-    SetRemoteCosmetics {
-        enabled: bool,
-    },
     SetFirewallLockdown {
         enabled: bool,
     },
@@ -345,14 +342,6 @@ impl Store {
             }
             CoreRpcRequest::DisableElement { id } => {
                 self.disable_element(&id);
-                mutated = true;
-                policy_changed = true;
-                CoreRpcResponse::Snapshot {
-                    snapshot: Box::new(self.snapshot()),
-                }
-            }
-            CoreRpcRequest::SetRemoteCosmetics { enabled } => {
-                self.set_remote_cosmetics_enabled(enabled);
                 mutated = true;
                 policy_changed = true;
                 CoreRpcResponse::Snapshot {

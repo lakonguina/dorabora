@@ -343,21 +343,10 @@ impl Store {
         self.state.firewall_lockdown = on;
     }
 
-    pub fn remote_cosmetics_enabled(&self) -> bool {
-        self.state.remote_cosmetics_enabled
-    }
-
-    pub fn set_remote_cosmetics_enabled(&mut self, on: bool) {
-        if !on && self.effective_uninstall_delay_min() > 0 && !self.state.uninstall_authorized {
-            return;
-        }
-        self.state.remote_cosmetics_enabled = on;
-    }
-
     /// Builds the `document_start` cosmetic CSS/JS script for the store's currently active rules.
     pub fn cosmetic_script(&self) -> String {
         let active = self.effective_enabled_elements(time::now_minute_of_day());
-        build_cosmetic_script(&active, self.state.remote_cosmetics_enabled)
+        build_cosmetic_script(&active)
     }
 
     pub fn repaired(&self) -> bool {
@@ -2473,7 +2462,6 @@ impl Store {
             controlled_domains,
             firewall_domains,
             enabled_elements,
-            remote_cosmetics_enabled: self.state.remote_cosmetics_enabled,
             firewall_lockdown: self.state.firewall_lockdown,
             uninstall_authorized: self.state.uninstall_authorized,
             zero_delay_unlocked: self.effective_uninstall_delay_min() <= 0,
@@ -2610,7 +2598,6 @@ impl Store {
             quotas: self.state.quotas.clone(),
             usage_seconds,
             services,
-            remote_cosmetics_enabled: self.state.remote_cosmetics_enabled,
             firewall_enabled: self.state.firewall_enabled,
             firewall_lockdown: self.state.firewall_lockdown,
             bookmarks: self.state.bookmarks.clone(),

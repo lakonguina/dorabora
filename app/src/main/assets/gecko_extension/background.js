@@ -1,8 +1,8 @@
 /**
  * Built-in Android WebExtension background bridge.
  * Maintains a persistent native port to `GeckoEngineRuntime` so `enabledElements`
- * and `remoteCosmetics` updates from `dorabora_core` (Rust) propagate immediately
- * to `cosmetics_content.js` across all open tabs (100% parity with PC `sw.js`).
+ * updates from `dorabora_core` (Rust) propagate immediately to `cosmetics_content.js`
+ * across all open tabs (100% parity with PC `sw.js`).
  */
 (() => {
   const NATIVE_APP = 'dorabora_android';
@@ -22,9 +22,8 @@
           const enabledElements = Array.isArray(msg.enabledElements)
             ? msg.enabledElements
             : [];
-          const remoteCosmetics = Boolean(msg.remoteCosmetics);
           browser.storage.local
-            .set({ enabledElements, remoteCosmetics })
+            .set({ enabledElements })
             .catch(() => {});
         }
       });

@@ -201,8 +201,6 @@ pub struct StoreState {
     pub firewall_enabled: bool,
     #[serde(default)]
     pub firewall_lockdown: bool,
-    #[serde(default = "default_true")]
-    pub remote_cosmetics_enabled: bool,
     #[serde(default)]
     pub repaired: bool,
     #[serde(default)]
@@ -257,10 +255,6 @@ fn default_schema_version() -> u32 {
     SCHEMA_VERSION
 }
 
-fn default_true() -> bool {
-    true
-}
-
 impl Default for StoreState {
     fn default() -> Self {
         Self {
@@ -274,7 +268,6 @@ impl Default for StoreState {
             user_rules: BTreeSet::new(),
             firewall_enabled: false,
             firewall_lockdown: false,
-            remote_cosmetics_enabled: true,
             repaired: false,
             nitter_seeded: false,
             uninstall_authorized: false,
@@ -318,8 +311,6 @@ pub struct ReconcilePlan {
     pub firewall_domains: Arc<HashSet<String>>,
     /// Cosmetic element rule IDs (`"site|Name"`) that must be hidden right now.
     pub enabled_elements: BTreeSet<String>,
-    /// Whether remote `cosmetics.json` rules are enabled.
-    pub remote_cosmetics_enabled: bool,
     /// Whether strict firewall lockdown (block DoT / fail-closed bypasses) is enabled.
     #[serde(default)]
     pub firewall_lockdown: bool,
@@ -365,7 +356,6 @@ pub struct Snapshot {
     pub quotas: BTreeMap<String, i32>,
     pub usage_seconds: BTreeMap<String, i32>,
     pub services: Vec<ServiceDef>,
-    pub remote_cosmetics_enabled: bool,
     pub firewall_enabled: bool,
     pub firewall_lockdown: bool,
     pub bookmarks: Vec<Bookmark>,

@@ -77,7 +77,6 @@ export interface HostBridge {
   deleteUserRule(pattern: string): Promise<Snapshot>;
   enableElement(id: string): Promise<Snapshot>;
   disableElement(id: string): Promise<Snapshot>;
-  setRemoteCosmetics(enabled: boolean): Promise<Snapshot>;
   setFirewallLockdown(enabled: boolean): Promise<Snapshot>;
 
   createList(name: string): Promise<Snapshot>;
@@ -362,10 +361,6 @@ abstract class BaseHostBridge implements HostBridge {
 
   disableElement(id: string): Promise<Snapshot> {
     return this.rpcSnapshot({op: 'disable_element', id});
-  }
-
-  setRemoteCosmetics(enabled: boolean): Promise<Snapshot> {
-    return this.rpcSnapshot({op: 'set_remote_cosmetics', enabled});
   }
 
   setFirewallLockdown(enabled: boolean): Promise<Snapshot> {

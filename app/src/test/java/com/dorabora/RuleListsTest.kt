@@ -29,14 +29,15 @@ class RuleListsTest {
         assertEquals(listOf("app:com.app"), s.membersOf(DEFAULT_LIST_ID))
     }
 
-    @Test fun deleting_a_list_returns_its_rules_to_default() {
+    @Test fun deleting_a_list_with_zero_delay_removes_its_rules() {
         val s = store()
         s.blockWeb("x.com")
         val id = s.createList("Social")
         s.assignToList("web:x.com", id)
         s.deleteList(id)
         assertFalse(s.ruleLists().any { it.id == id })
-        assertEquals(listOf("web:x.com"), s.membersOf(DEFAULT_LIST_ID))
+        assertTrue(s.membersOf(DEFAULT_LIST_ID).isEmpty())
+        assertFalse("x.com" in s.blockedWeb)
     }
 
     @Test fun the_default_list_cannot_be_deleted() {

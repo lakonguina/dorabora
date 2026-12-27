@@ -17,7 +17,7 @@ interface BrowserEngine {
     fun setPreferredColorScheme(isDark: Boolean?)
 
     /** Broadcasts active `dorabora_core` cosmetic feed-hiding rules to all open tabs via WebExtension storage. */
-    fun syncCosmetics(enabledElements: List<String>, remoteCosmetics: Boolean)
+    fun syncCosmetics(enabledElements: List<String>)
 
     /** Creates an isolated tab session (standard or private/incognito). */
     fun createTabSession(

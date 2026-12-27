@@ -229,7 +229,6 @@ export interface Snapshot {
   readonly quotas: Readonly<Record<string, number>>;
   readonly usage_seconds: Readonly<Record<string, number>>;
   readonly services: readonly ServiceDef[];
-  readonly remote_cosmetics_enabled: boolean;
   readonly firewall_enabled: boolean;
   readonly firewall_lockdown: boolean;
   readonly bookmarks: readonly Bookmark[];

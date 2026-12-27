@@ -194,7 +194,6 @@ pub struct FfiReconcilePlan {
     pub blocked_web: Vec<String>,
     pub firewall_domains: Vec<String>,
     pub enabled_elements: Vec<String>,
-    pub remote_cosmetics_enabled: bool,
     pub next_wake_ms: Option<i64>,
 }
 
@@ -206,7 +205,6 @@ impl From<ReconcilePlan> for FfiReconcilePlan {
             blocked_web: p.blocked_web.into_iter().collect(),
             firewall_domains: p.firewall_domains.iter().cloned().collect(),
             enabled_elements: p.enabled_elements.into_iter().collect(),
-            remote_cosmetics_enabled: p.remote_cosmetics_enabled,
             next_wake_ms: p.next_wake_ms,
         }
     }
@@ -237,7 +235,6 @@ pub struct FfiSnapshot {
     pub quotas: HashMap<String, i32>,
     pub usage_seconds: HashMap<String, i32>,
     pub services: Vec<FfiServiceDef>,
-    pub remote_cosmetics_enabled: bool,
     pub firewall_enabled: bool,
     pub firewall_lockdown: bool,
     pub bookmarks: Vec<FfiBookmark>,
@@ -282,7 +279,6 @@ impl From<Snapshot> for FfiSnapshot {
             quotas: s.quotas.into_iter().collect(),
             usage_seconds: s.usage_seconds.into_iter().collect(),
             services: s.services.into_iter().map(Into::into).collect(),
-            remote_cosmetics_enabled: s.remote_cosmetics_enabled,
             firewall_enabled: s.firewall_enabled,
             firewall_lockdown: s.firewall_lockdown,
             bookmarks: s.bookmarks.into_iter().map(Into::into).collect(),
@@ -527,10 +523,6 @@ impl CoreStore {
 
     pub fn disable_element(&self, id: String) -> Result<(), CoreError> {
         self.mutate(|s| s.disable_element(&id))
-    }
-
-    pub fn set_remote_cosmetics_enabled(&self, on: bool) -> Result<(), CoreError> {
-        self.mutate(|s| s.set_remote_cosmetics_enabled(on))
     }
 
     pub fn cosmetic_script(&self) -> Result<String, CoreError> {
