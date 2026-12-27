@@ -65,6 +65,7 @@ build_macos_dmg() {
 
   cp -a "${ROOT_DIR}/desktop/extension" "${app_dir}/Contents/Resources/extension"
   rm -f "${app_dir}/Contents/Resources/extension/"*.test.mjs "${app_dir}/Contents/Resources/extension/floating_nav_content.js"
+  cp -f "${ROOT_DIR}/desktop/chromium/policy/firefox-policies.json" "${app_dir}/Contents/Resources/firefox-policies.json"
 
   cat > "${app_dir}/Contents/Resources/com.dorabora.daemon.plist" <<'PLIST'
 <?xml version="1.0" encoding="UTF-8"?>

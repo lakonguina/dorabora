@@ -28,6 +28,8 @@ unlock_immutable_files() {
       /etc/brave/native-messaging-hosts/com.dorabora.daemon.json \
       /etc/opt/edge/native-messaging-hosts/com.dorabora.daemon.json \
       /etc/vivaldi/native-messaging-hosts/com.dorabora.daemon.json \
+      /etc/firefox/policies/policies.json \
+      /usr/lib/mozilla/native-messaging-hosts/com.dorabora.daemon.json \
       /etc/hosts; do
       [ -e "$f" ] && chattr -i "$f" 2>/dev/null || true
     done
@@ -94,7 +96,9 @@ except Exception:
     /etc/chromium/native-messaging-hosts/com.dorabora.daemon.json \
     /etc/brave/native-messaging-hosts/com.dorabora.daemon.json \
     /etc/opt/edge/native-messaging-hosts/com.dorabora.daemon.json \
-    /etc/vivaldi/native-messaging-hosts/com.dorabora.daemon.json || true
+    /etc/vivaldi/native-messaging-hosts/com.dorabora.daemon.json \
+    /etc/firefox/policies/policies.json \
+    /usr/lib/mozilla/native-messaging-hosts/com.dorabora.daemon.json || true
 fi
 
 exit 0

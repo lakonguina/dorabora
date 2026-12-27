@@ -42,11 +42,12 @@ Name: "{autoprograms}\Dorabora"; Filename: "{app}\Dorabora.exe"; IconFilename: "
 Name: "{autodesktop}\Dorabora"; Filename: "{app}\Dorabora.exe"; IconFilename: "{app}\dorabora.ico"
 
 [Registry]
-; Native Messaging Host across Chrome, Chromium, Brave, and Edge
+; Native Messaging Host across Chrome, Chromium, Brave, Edge, and Firefox
 Root: HKLM; Subkey: "SOFTWARE\Google\Chrome\NativeMessagingHosts\com.dorabora.daemon"; ValueType: string; ValueName: ""; ValueData: "{app}\com.dorabora.daemon.json"; Flags: uninsdeletekey
 Root: HKLM; Subkey: "SOFTWARE\Chromium\NativeMessagingHosts\com.dorabora.daemon"; ValueType: string; ValueName: ""; ValueData: "{app}\com.dorabora.daemon.json"; Flags: uninsdeletekey
 Root: HKLM; Subkey: "SOFTWARE\BraveSoftware\Brave-Browser\NativeMessagingHosts\com.dorabora.daemon"; ValueType: string; ValueName: ""; ValueData: "{app}\com.dorabora.daemon.json"; Flags: uninsdeletekey
 Root: HKLM; Subkey: "SOFTWARE\Microsoft\Edge\NativeMessagingHosts\com.dorabora.daemon"; ValueType: string; ValueName: ""; ValueData: "{app}\com.dorabora.daemon.json"; Flags: uninsdeletekey
+Root: HKLM; Subkey: "SOFTWARE\Mozilla\NativeMessagingHosts\com.dorabora.daemon"; ValueType: string; ValueName: ""; ValueData: "{app}\com.dorabora.daemon.firefox.json"; Flags: uninsdeletekey
 
 ; Enterprise Policies across Chrome, Chromium, Brave, and Edge
 Root: HKLM; Subkey: "SOFTWARE\Policies\Google\Chrome"; ValueType: dword; ValueName: "IncognitoModeAvailability"; ValueData: "1"; Flags: uninsdeletevalue
@@ -68,6 +69,10 @@ Root: HKLM; Subkey: "SOFTWARE\Policies\Microsoft\Edge"; ValueType: dword; ValueN
 Root: HKLM; Subkey: "SOFTWARE\Policies\Microsoft\Edge"; ValueType: dword; ValueName: "BrowserGuestModeEnabled"; ValueData: "0"; Flags: uninsdeletevalue
 Root: HKLM; Subkey: "SOFTWARE\Policies\Microsoft\Edge"; ValueType: dword; ValueName: "BrowserAddPersonEnabled"; ValueData: "0"; Flags: uninsdeletevalue
 Root: HKLM; Subkey: "SOFTWARE\Policies\Microsoft\Edge\ExtensionInstallForcelist"; ValueType: string; ValueName: "1"; ValueData: "oclcgaodkiogpemoldgomamcodpjjaap;https://dorabora.cc/extension/updates.xml"; Flags: uninsdeletekey
+
+; Firefox Enterprise Policy (DisablePrivateBrowsing + force-installed signed XPI)
+Root: HKLM; Subkey: "SOFTWARE\Policies\Mozilla\Firefox"; ValueType: dword; ValueName: "DisablePrivateBrowsing"; ValueData: "1"; Flags: uninsdeletevalue
+Root: HKLM; Subkey: "SOFTWARE\Policies\Mozilla\Firefox"; ValueType: multisz; ValueName: "ExtensionSettings"; ValueData: "{{""dorabora@dorabora.cc"":{{""installation_mode"":""force_installed"",""install_url"":""https://addons.mozilla.org/firefox/downloads/latest/dorabora/latest.xpi""}}}}"; Flags: uninsdeletevalue
 
 [Run]
 Filename: "powershell.exe"; Parameters: "-NoProfile -NonInteractive -ExecutionPolicy Bypass -File ""{app}\install-service.ps1"""; Flags: runhidden waituntilterminated

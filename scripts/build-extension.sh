@@ -10,7 +10,7 @@ if [ "${SKIP_UI_BUILD:-0}" != "1" ]; then
   "${ROOT_DIR}/scripts/build-ui.sh"
 fi
 
-echo "==> Syncing UI bundle into desktop/extension/ui (stripping source maps from CRX)..."
+echo "==> Syncing UI bundle into desktop/extension/ui (stripping source maps)..."
 rm -rf "${EXT_DIR}/ui"
 cp -r "${ROOT_DIR}/ui/dist" "${EXT_DIR}/ui"
 rm -f "${EXT_DIR}/ui/assets/"*.map
@@ -21,12 +21,67 @@ for size in 16 48 128; do
   cp -f "${ICONS_SRC_DIR}/icon-${size}.png" "${EXT_DIR}/icons/icon-${size}.png"
 done
 
+STORE_OUT_DIR="${DORABORA_STORE_OUT_DIR:-${ROOT_DIR}/desktop/release}"
+mkdir -p "${STORE_OUT_DIR}"
+
+echo "==> Packaging Chrome Web Store / Edge Add-ons ZIP & Firefox AMO ZIP..."
+python3 - "${EXT_DIR}" "${STORE_OUT_DIR}" <<'PY'
+import json, pathlib, sys, zipfile
+
+ext_dir = pathlib.Path(sys.argv[1])
+out_dir = pathlib.Path(sys.argv[2])
+
+files = sorted(
+    p for p in ext_dir.rglob("*")
+    if p.is_file()
+    and not p.name.endswith(".test.mjs")
+    and p.name != "floating_nav_content.js"
+    and not p.name.startswith(".")
+    and not p.name.endswith(".map")
+)
+
+base_manifest = json.loads((ext_dir / "manifest.json").read_text(encoding="utf-8"))
+
+def write_zip(dest: pathlib.Path, manifest_obj: dict):
+    with zipfile.ZipFile(dest, "w", compression=zipfile.ZIP_DEFLATED, compresslevel=9) as zf:
+        for f in files:
+            rel = f.relative_to(ext_dir).as_posix()
+            info = zipfile.ZipInfo(rel, date_time=(2026, 1, 1, 0, 0, 0))
+            info.compress_type = zipfile.ZIP_DEFLATED
+            info.external_attr = 0o644 << 16
+            if rel == "manifest.json":
+                payload = (json.dumps(manifest_obj, indent=2) + "\n").encode("utf-8")
+            else:
+                payload = f.read_bytes()
+            zf.writestr(info, payload)
+
+# 1. Chrome Web Store & Microsoft Edge Add-ons (strip `key` and `update_url` required by store upload)
+cws_manifest = dict(base_manifest)
+cws_manifest.pop("key", None)
+cws_manifest.pop("update_url", None)
+write_zip(out_dir / "dorabora-chrome-web-store.zip", cws_manifest)
+
+# 2. Firefox Add-ons (AMO): MV3 with gecko ID and module background script
+ff_manifest = dict(cws_manifest)
+ff_manifest["browser_specific_settings"] = {
+    "gecko": {
+        "id": "dorabora@dorabora.cc",
+        "strict_min_version": "128.0",
+    }
+}
+ff_manifest["background"] = {
+    "scripts": ["sw.js"],
+    "type": "module",
+}
+write_zip(out_dir / "dorabora-firefox-amo.zip", ff_manifest)
+PY
+
 PEM_PATH="${DORABORA_EXTENSION_PEM:-${HOME}/.config/dorabora/extension-signing.pem}"
 CRX_CACHE_DIR="${HOME}/.cache/dorabora/crx"
 CRX_CODEBASE_URL="${DORABORA_CRX_CODEBASE_URL:-https://github.com/lakonguina/dorabora/releases/latest/download/dorabora.crx}"
 
 if [ -f "${PEM_PATH}" ]; then
-  echo "==> Packing signed CRX3 + updates.xml for Enterprise force-install..."
+  echo "==> Packing signed CRX3 + updates.xml for Linux Enterprise force-install..."
   mkdir -p "${CRX_CACHE_DIR}"
   TMP_ZIP="$(mktemp "${TMPDIR:-/tmp}/dorabora-ext-XXXXXX.zip")"
   rm -f "${TMP_ZIP}"
@@ -126,4 +181,4 @@ elif [ "${DORABORA_REQUIRE_CRX:-0}" = "1" ]; then
   exit 1
 fi
 
-echo "Done. Managed MV3 extension ready at ${EXT_DIR}."
+echo "Done. Managed MV3 extension + store zips ready in ${STORE_OUT_DIR}."

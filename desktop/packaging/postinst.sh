@@ -52,6 +52,19 @@ if [ -f "$NMH_SRC" ]; then
   done
 fi
 
+FF_POLICY_SRC='/opt/${sanitizedProductName}/resources/chromium/policy/firefox-policies.json'
+FF_NMH_SRC='/opt/${sanitizedProductName}/resources/chromium/native-messaging/com.dorabora.daemon.firefox.json'
+if [ -f "$FF_POLICY_SRC" ]; then
+  mkdir -p /etc/firefox/policies || true
+  cp -f "$FF_POLICY_SRC" /etc/firefox/policies/policies.json || true
+  chmod 0644 /etc/firefox/policies/policies.json || true
+fi
+if [ -f "$FF_NMH_SRC" ]; then
+  mkdir -p /usr/lib/mozilla/native-messaging-hosts || true
+  cp -f "$FF_NMH_SRC" /usr/lib/mozilla/native-messaging-hosts/com.dorabora.daemon.json || true
+  chmod 0644 /usr/lib/mozilla/native-messaging-hosts/com.dorabora.daemon.json || true
+fi
+
 if [ -d /run/systemd/system ] && command -v systemctl >/dev/null 2>&1; then
   systemctl daemon-reload || true
   systemctl enable dorabora-daemon.service || true

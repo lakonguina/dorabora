@@ -84,6 +84,21 @@ $Manifest = @"
 "@
 [System.IO.File]::WriteAllText($ManifestPath, $Manifest, [System.Text.UTF8Encoding]::new($false))
 
+$FfManifestPath = Join-Path $Here 'com.dorabora.daemon.firefox.json'
+if (Test-Path $FfManifestPath) { attrib.exe -R $FfManifestPath | Out-Null }
+$FfManifest = @"
+{
+  "name": "com.dorabora.daemon",
+  "description": "Dorabora system blocking daemon bridge",
+  "path": "$NmhPath",
+  "type": "stdio",
+  "allowed_extensions": [
+    "dorabora@dorabora.cc"
+  ]
+}
+"@
+[System.IO.File]::WriteAllText($FfManifestPath, $FfManifest, [System.Text.UTF8Encoding]::new($false))
+
 foreach ($RegKey in @(
   'HKLM\SOFTWARE\Google\Chrome\NativeMessagingHosts\com.dorabora.daemon',
   'HKLM\SOFTWARE\Chromium\NativeMessagingHosts\com.dorabora.daemon',
@@ -92,6 +107,7 @@ foreach ($RegKey in @(
 )) {
   reg.exe add $RegKey /ve /t REG_SZ /d $ManifestPath /f | Out-Null
 }
+reg.exe add 'HKLM\SOFTWARE\Mozilla\NativeMessagingHosts\com.dorabora.daemon' /ve /t REG_SZ /d $FfManifestPath /f | Out-Null
 
 $Runner = Join-Path $Here 'run-daemon.cmd'
 if (Test-Path $Runner) { attrib.exe -R $Runner | Out-Null }
@@ -164,10 +180,12 @@ foreach ($RegKey in @(
   'HKLM\SOFTWARE\Chromium\NativeMessagingHosts\com.dorabora.daemon',
   'HKLM\SOFTWARE\BraveSoftware\Brave-Browser\NativeMessagingHosts\com.dorabora.daemon',
   'HKLM\SOFTWARE\Microsoft\Edge\NativeMessagingHosts\com.dorabora.daemon',
+  'HKLM\SOFTWARE\Mozilla\NativeMessagingHosts\com.dorabora.daemon',
   'HKLM\SOFTWARE\Policies\Google\Chrome\ExtensionInstallForcelist',
   'HKLM\SOFTWARE\Policies\Chromium\ExtensionInstallForcelist',
   'HKLM\SOFTWARE\Policies\BraveSoftware\Brave\ExtensionInstallForcelist',
-  'HKLM\SOFTWARE\Policies\Microsoft\Edge\ExtensionInstallForcelist'
+  'HKLM\SOFTWARE\Policies\Microsoft\Edge\ExtensionInstallForcelist',
+  'HKLM\SOFTWARE\Policies\Mozilla\Firefox'
 )) {
   reg.exe delete $RegKey /f | Out-Null
 }
