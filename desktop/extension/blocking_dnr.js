@@ -7,59 +7,14 @@
 import { blockedPageUrl, sendDaemonRpc } from './daemon_rpc.js';
 import { buildDnrRulesFromPatterns } from './net_guards.js';
 
-let firefoxProxyEndpoint = null;
-let firefoxProxyRegistered = false;
-
-function ensureFirefoxProxyListener() {
-  const ffProxy = globalThis.browser?.proxy?.onRequest;
-  if (!ffProxy || firefoxProxyRegistered) return;
-  firefoxProxyRegistered = true;
-  ffProxy.addListener(
-    (details) => {
-      if (!firefoxProxyEndpoint) return { type: 'direct' };
-      try {
-        const host = new URL(details.url).hostname.toLowerCase();
-        if (host === 'localhost' || host === '127.0.0.1' || host === '[::1]') {
-          return { type: 'direct' };
-        }
-      } catch {
-        return { type: 'direct' };
-      }
-      return {
-        type: 'http',
-        host: firefoxProxyEndpoint.host,
-        port: firefoxProxyEndpoint.port,
-      };
-    },
-    { urls: ['<all_urls>'] },
-  );
-}
-
 /**
- * Configures the browser proxy when `dorabora_daemon` runs its exempt loopback
- * proxy, allowing feed-controlled sites (e.g. YouTube with Shorts hidden) to
- * resolve past `/etc/hosts` on both Chromium (`chrome.proxy.settings`) and
- * Firefox (`browser.proxy.onRequest`).
+ * Configures Chrome's proxy settings when `dorabora_daemon` runs its exempt
+ * loopback proxy, allowing feed-controlled sites (e.g. YouTube with Shorts
+ * hidden) to resolve past `/etc/hosts`.
  */
 export async function syncDaemonProxyConfig() {
   const resp = await sendDaemonRpc({ op: 'get_proxy_info' });
   const proxyUrl = resp?.status === 'proxy_info' ? resp.proxy_url : null;
-
-  if (!chrome.proxy?.settings?.set) {
-    ensureFirefoxProxyListener();
-    if (typeof proxyUrl === 'string' && proxyUrl.startsWith('http://')) {
-      try {
-        const u = new URL(proxyUrl);
-        firefoxProxyEndpoint = { host: u.hostname, port: Number(u.port) };
-      } catch {
-        firefoxProxyEndpoint = null;
-      }
-    } else {
-      firefoxProxyEndpoint = null;
-    }
-    return;
-  }
-
   const { activeProxyUrl = null } =
     await chrome.storage.session.get('activeProxyUrl');
   if (proxyUrl === activeProxyUrl) return;

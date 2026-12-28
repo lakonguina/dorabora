@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
-# Builds lightweight Linux packages (.deb with systemd daemon/NMH/multi-browser Enterprise policy + portable .AppImage)
-# without bundling Chromium (~5 MB instead of ~150 MB).
+# Builds Pure Chromium Linux packages (.deb with systemd daemon/NMH/Enterprise policy + portable .AppImage)
+# with parallel Rust + UI build and parallel multi-threaded compression.
 set -euo pipefail
 
 ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
@@ -18,15 +18,33 @@ rm -f \
   "${OUT_DIR}/dorabora.crx" \
   "${OUT_DIR}/updates.xml"
 
+CHROMIUM_CACHE_DIR="${HOME}/.cache/dorabora/chromium-linux"
+CHROMIUM_SRC_DIR="${CHROMIUM_CACHE_DIR}/chrome-linux"
 TOOLS_DIR="${HOME}/.cache/dorabora/tools"
 APPIMAGETOOL="${TOOLS_DIR}/appimagetool-x86_64.AppImage"
 
-echo "==> Parallel build: Rust release binaries + Lit UI / MV3 extension + cached appimagetool..."
+echo "==> Parallel build: Rust release binaries + Lit UI / MV3 extension + cached tool fetches..."
 (
   cargo build --release --manifest-path "${ROOT_DIR}/Cargo.toml" -p dorabora_daemon --bins
-  chmod 0755 "${ROOT_DIR}/target/release/dorabora_daemon" "${ROOT_DIR}/target/release/dorabora_nmh" "${ROOT_DIR}/target/release/dorabora_launcher"
+  chmod 0755 "${ROOT_DIR}/target/release/dorabora_daemon" "${ROOT_DIR}/target/release/dorabora_nmh"
 ) &
 PID_RUST=$!
+
+(
+  if [ ! -x "${CHROMIUM_SRC_DIR}/chrome" ]; then
+    echo "==> Downloading official Pure Chromium Linux_x64 snapshot..."
+    mkdir -p "${CHROMIUM_CACHE_DIR}"
+    REV="$(curl -fsSL "https://www.googleapis.com/download/storage/v1/b/chromium-browser-snapshots/o/Linux_x64%2FLAST_CHANGE?alt=media")"
+    ZIP_PATH="${CHROMIUM_CACHE_DIR}/chrome-linux-${REV}.zip"
+    curl -fL --retry 3 \
+      "https://www.googleapis.com/download/storage/v1/b/chromium-browser-snapshots/o/Linux_x64%2F${REV}%2Fchrome-linux.zip?alt=media" \
+      -o "${ZIP_PATH}"
+    rm -rf "${CHROMIUM_SRC_DIR}"
+    unzip -q "${ZIP_PATH}" -d "${CHROMIUM_CACHE_DIR}"
+    rm -f "${ZIP_PATH}"
+  fi
+) &
+PID_CHROMIUM=$!
 
 (
   if [ ! -x "${APPIMAGETOOL}" ]; then
@@ -40,6 +58,7 @@ PID_RUST=$!
 ) &
 PID_APPIMAGETOOL=$!
 
+wait "${PID_CHROMIUM}"
 DORABORA_RELEASE_CRX_DIR="${OUT_DIR}" "${ROOT_DIR}/scripts/build-extension.sh"
 wait "${PID_RUST}"
 wait "${PID_APPIMAGETOOL}"
@@ -53,15 +72,161 @@ trap cleanup EXIT
 populate_opt_dorabora() {
   local opt_dir="$1"
   mkdir -p "${opt_dir}/resources/chromium"
-  cp -a "${ROOT_DIR}/ui/dist" "${opt_dir}/resources/ui"
-  rm -f "${opt_dir}/resources/ui/assets/"*.map
+  cp -a "${CHROMIUM_SRC_DIR}" "${opt_dir}/chromium"
+  if [ -f "${opt_dir}/chromium/chrome_sandbox" ] && [ ! -e "${opt_dir}/chrome-sandbox" ]; then
+    ln -s "chromium/chrome_sandbox" "${opt_dir}/chrome-sandbox"
+  fi
   cp -a "${ROOT_DIR}/desktop/extension" "${opt_dir}/resources/extension"
-  rm -f "${opt_dir}/resources/extension/"*.test.mjs "${opt_dir}/resources/extension/floating_nav_content.js" "${opt_dir}/resources/extension/cloud_sync.js"
+  rm -f "${opt_dir}/resources/extension/"*.test.mjs
+  cp -a "${ROOT_DIR}/desktop/chromium/theme" "${opt_dir}/resources/chromium/theme"
+  rm -f "${opt_dir}/resources/chromium/theme/Cached Theme.pak"
   cp -a "${ROOT_DIR}/desktop/chromium/policy" "${opt_dir}/resources/chromium/policy"
   cp -a "${ROOT_DIR}/desktop/chromium/native-messaging" "${opt_dir}/resources/chromium/native-messaging"
   cp -a "${ROOT_DIR}/desktop/packaging/gnome-focus-extension" "${opt_dir}/resources/gnome-focus-extension"
-  install -m 0755 "${ROOT_DIR}/target/release/dorabora_launcher" "${opt_dir}/dorabora"
   chmod -R a+rX "${opt_dir}"
+
+  cat > "${opt_dir}/dorabora" <<'LAUNCHER'
+#!/usr/bin/env bash
+set -euo pipefail
+
+HERE="$(cd "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")" && pwd)"
+CHROME_BIN="${HERE}/chromium/chrome"
+EXT_DIR="${HERE}/resources/extension"
+THEME_DIR="${HERE}/resources/chromium/theme"
+EXT_ID="oclcgaodkiogpemoldgomamcodpjjaap"
+PROFILE_DIR="${DORABORA_PROFILE_DIR:-${XDG_CONFIG_HOME:-${HOME}/.config}/dorabora/chromium-profile}"
+NMH_BIN="${DORABORA_NMH_BIN:-/usr/bin/dorabora_nmh}"
+
+if [ -u "${HERE}/chromium/chrome_sandbox" ]; then
+  export CHROME_DEVEL_SANDBOX="${HERE}/chromium/chrome_sandbox"
+fi
+
+export GOOGLE_API_KEY="no"
+export GOOGLE_DEFAULT_CLIENT_ID="no"
+export GOOGLE_DEFAULT_CLIENT_SECRET="no"
+
+mkdir -p "${PROFILE_DIR}/Default" "${PROFILE_DIR}/NativeMessagingHosts"
+
+if [ -x "${NMH_BIN}" ]; then
+  cat > "${PROFILE_DIR}/NativeMessagingHosts/com.dorabora.daemon.json" <<EOF
+{
+  "name": "com.dorabora.daemon",
+  "description": "Dorabora system blocking daemon bridge",
+  "path": "${NMH_BIN}",
+  "type": "stdio",
+  "allowed_origins": [
+    "chrome-extension://${EXT_ID}/"
+  ]
+}
+EOF
+fi
+
+if [ -f "${PROFILE_DIR}/Default/Cached Theme.pak" ] && [ "${THEME_DIR}/manifest.json" -nt "${PROFILE_DIR}/Default/Cached Theme.pak" ]; then
+  rm -f "${PROFILE_DIR}/Default/Cached Theme.pak"
+fi
+
+if command -v python3 >/dev/null 2>&1; then
+  python3 - "${PROFILE_DIR}/Default/Preferences" <<'PY'
+import json, os, sys
+path = sys.argv[1]
+data = {}
+if os.path.isfile(path):
+    try:
+        with open(path, "r", encoding="utf-8") as f:
+            data = json.load(f)
+    except Exception:
+        data = {}
+ntp_page = data.setdefault("NewTabPage", {})
+if isinstance(ntp_page, dict):
+    ntp_page["FooterVisible"] = False
+ntp_footer = data.setdefault("ntp_footer", {})
+if isinstance(ntp_footer, dict):
+    settings = ntp_footer.setdefault("settings", {})
+    if isinstance(settings, dict):
+        settings["extension_attribution"] = False
+        settings["management_notice"] = False
+with open(path, "w", encoding="utf-8") as f:
+    json.dump(data, f)
+PY
+fi
+
+LOAD_EXT_ARG="${EXT_DIR},${THEME_DIR}"
+if [ -f "/etc/chromium/policies/managed/dorabora.json" ] && grep -q "https://dorabora.web.app/extension/updates.xml" "/etc/chromium/policies/managed/dorabora.json" 2>/dev/null; then
+  LOAD_EXT_ARG="${THEME_DIR}"
+  # If a .deb upgrade shipped a newer extension than Chromium's cached policy CRX
+  # and the update server is reachable, clear the stale cached CRX so Chromium
+  # immediately force-installs the latest version on startup instead of waiting hours.
+  if [ ! -e "${PROFILE_DIR}/SingletonLock" ] && command -v python3 >/dev/null 2>&1; then
+    python3 - "${EXT_DIR}/manifest.json" "${PROFILE_DIR}/Default" "${EXT_ID}" <<'PY' || true
+import json, pathlib, shutil, sys, urllib.request
+
+bundled_manifest = pathlib.Path(sys.argv[1])
+default_dir = pathlib.Path(sys.argv[2])
+ext_id = sys.argv[3]
+
+def parse_ver(v: str):
+    try:
+        return tuple(int(p) for p in v.strip().split("."))
+    except Exception:
+        return (0,)
+
+try:
+    bundled_ver = parse_ver(json.loads(bundled_manifest.read_text(encoding="utf-8")).get("version", "0"))
+except Exception:
+    sys.exit(0)
+
+ext_dir = default_dir / "Extensions" / ext_id
+if not ext_dir.is_dir():
+    sys.exit(0)
+
+installed_vers = []
+for m in ext_dir.glob("*/manifest.json"):
+    try:
+        installed_vers.append(parse_ver(json.loads(m.read_text(encoding="utf-8")).get("version", "0")))
+    except Exception:
+        pass
+
+if not installed_vers or max(installed_vers) >= bundled_ver:
+    sys.exit(0)
+
+try:
+    with urllib.request.urlopen("https://dorabora.web.app/extension/updates.xml", timeout=2.5) as resp:
+        if resp.status != 200:
+            sys.exit(0)
+except Exception:
+    sys.exit(0)
+
+shutil.rmtree(ext_dir, ignore_errors=True)
+prefs_path = default_dir / "Preferences"
+if prefs_path.is_file():
+    try:
+        prefs = json.loads(prefs_path.read_text(encoding="utf-8"))
+        settings = prefs.get("extensions", {}).get("settings")
+        if isinstance(settings, dict) and ext_id in settings:
+            del settings[ext_id]
+            prefs_path.write_text(json.dumps(prefs), encoding="utf-8")
+    except Exception:
+        pass
+PY
+  fi
+fi
+
+STARTUP_ARGS=("$@")
+if [ "${#STARTUP_ARGS[@]}" -eq 0 ]; then
+  STARTUP_ARGS=("about:blank")
+fi
+
+exec "${CHROME_BIN}" \
+  --user-data-dir="${PROFILE_DIR}" \
+  --load-extension="${LOAD_EXT_ARG}" \
+  --disable-features=NtpFooter,Ntp1PFooterRedesign \
+  --no-first-run \
+  --no-default-browser-check \
+  --ozone-platform-hint=auto \
+  --class=dorabora \
+  "${STARTUP_ARGS[@]}"
+LAUNCHER
+  chmod 0755 "${opt_dir}/dorabora"
 }
 
 write_desktop_entry() {
@@ -70,16 +235,17 @@ write_desktop_entry() {
   cat > "${dest}" <<EOF
 [Desktop Entry]
 Name=Dorabora
-GenericName=Distraction Blocker
-Comment=System-level distraction blocker with enforced unlock wait timers
+GenericName=Web Browser
+Comment=Self-commitment Chromium browser and app/domain blocker
 Exec=${exec_cmd}
 Terminal=false
 Type=Application
 Icon=dorabora
 StartupWMClass=dorabora
 StartupNotify=true
-Categories=Utility;Network;
-Keywords=Focus;Blocker;Productivity;Dorabora;
+Categories=Network;WebBrowser;
+Keywords=Web;Browser;Internet;Chromium;Dorabora;
+MimeType=x-scheme-handler/http;x-scheme-handler/https;text/html;application/xhtml+xml;
 EOF
   chmod 0644 "${dest}"
 }
@@ -93,7 +259,7 @@ copy_hicolor_icons() {
   done
 }
 
-echo "==> Staging and compressing lightweight .deb and .AppImage in parallel..."
+echo "==> Staging and compressing .deb and .AppImage in parallel..."
 umask 022
 DEB_ROOT="${WORK_DIR}/deb"
 mkdir -p \
@@ -117,14 +283,14 @@ INSTALLED_KB="$(du -sk "${DEB_ROOT}" | awk '{print $1}')"
 cat > "${DEB_ROOT}/DEBIAN/control" <<EOF
 Package: dorabora
 Version: ${VERSION}
-Section: utils
+Section: web
 Priority: optional
 Architecture: amd64
 Installed-Size: ${INSTALLED_KB}
 Maintainer: lakonguina <laury.akonguina@icloud.com>
-Homepage: https://dorabora.cc
-Depends: ca-certificates, curl
-Description: System-level distraction blocker and managed browser extension
+Homepage: https://dorabora.web.app
+Depends: libgtk-3-0t64 | libgtk-3-0, libnss3, libasound2t64 | libasound2, libgbm1, libxss1, libatk-bridge2.0-0t64 | libatk-bridge2.0-0, libcups2t64 | libcups2, libdrm2, libxcomposite1, libxdamage1, libxfixes3, libxkbcommon0, libxrandr2, ca-certificates, curl
+Description: Self-commitment Chromium browser and app/domain blocker
  Dorabora locks distracting websites, infinite feeds, and addictive apps
  across your computer and phone with an enforced unlock wait timer.
 EOF
@@ -139,6 +305,7 @@ chmod 0755 "${DEB_ROOT}/DEBIAN/prerm"
 
 APPDIR="${WORK_DIR}/AppDir"
 mkdir -p "${APPDIR}/opt" "${APPDIR}/usr/bin"
+# Hardlink the staged /opt/Dorabora tree into AppDir to avoid copying 700 MB twice on disk.
 cp -al "${DEB_ROOT}/opt/Dorabora" "${APPDIR}/opt/Dorabora"
 install -m 0755 "${ROOT_DIR}/target/release/dorabora_daemon" "${APPDIR}/usr/bin/dorabora_daemon"
 install -m 0755 "${ROOT_DIR}/target/release/dorabora_nmh" "${APPDIR}/usr/bin/dorabora_nmh"
@@ -186,5 +353,5 @@ wait "${PID_DEB}"
 wait "${PID_APPIMG}"
 chmod 0755 "${OUT_DIR}/Dorabora_${VERSION}_amd64.AppImage"
 
-echo "Done. Lightweight packages written to ${OUT_DIR}:"
+echo "Done. Packages written to ${OUT_DIR}:"
 ls -lh "${OUT_DIR}/Dorabora_${VERSION}_amd64.deb" "${OUT_DIR}/Dorabora_${VERSION}_amd64.AppImage"

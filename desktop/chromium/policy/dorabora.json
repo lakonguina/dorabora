@@ -2,7 +2,9 @@
   "IncognitoModeAvailability": 1,
   "BrowserGuestModeEnabled": false,
   "BrowserAddPersonEnabled": false,
+  "NTPFooterExtensionAttributionEnabled": false,
+  "NTPFooterManagementNoticeEnabled": false,
   "ExtensionInstallForcelist": [
-    "oclcgaodkiogpemoldgomamcodpjjaap;https://dorabora.cc/extension/updates.xml"
+    "oclcgaodkiogpemoldgomamcodpjjaap;https://dorabora.web.app/extension/updates.xml"
   ]
 }

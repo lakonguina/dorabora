@@ -18,18 +18,10 @@ unlock_immutable_files() {
       /lib/systemd/system/dorabora-watchdog.service \
       /lib/systemd/system/dorabora-watchdog.timer \
       /var/lib/dpkg/info/dorabora.prerm \
-      /etc/opt/chrome/policies/managed/dorabora.json \
       /etc/chromium/policies/managed/dorabora.json \
-      /etc/brave/policies/managed/dorabora.json \
-      /etc/opt/edge/policies/managed/dorabora.json \
-      /etc/vivaldi/policies/managed/dorabora.json \
-      /etc/opt/chrome/native-messaging-hosts/com.dorabora.daemon.json \
+      /etc/opt/chrome/policies/managed/dorabora.json \
       /etc/chromium/native-messaging-hosts/com.dorabora.daemon.json \
-      /etc/brave/native-messaging-hosts/com.dorabora.daemon.json \
-      /etc/opt/edge/native-messaging-hosts/com.dorabora.daemon.json \
-      /etc/vivaldi/native-messaging-hosts/com.dorabora.daemon.json \
-      /etc/firefox/policies/policies.json \
-      /usr/lib/mozilla/native-messaging-hosts/com.dorabora.daemon.json \
+      /etc/opt/chrome/native-messaging-hosts/com.dorabora.daemon.json \
       /etc/hosts; do
       [ -e "$f" ] && chattr -i "$f" 2>/dev/null || true
     done
@@ -70,7 +62,7 @@ except Exception:
       echo "" >&2
       echo "ERROR: Dorabora uninstall is locked by your active wait timer." >&2
       echo "Open Dorabora -> Settings -> Uninstall Dorabora and wait out your countdown first." >&2
-      echo "Full instructions: https://dorabora.cc/uninstall" >&2
+      echo "Full instructions: https://dorabora.web.app/uninstall" >&2
       echo "" >&2
       exit 1
     fi
@@ -87,18 +79,10 @@ except Exception:
     nft delete table inet dorabora || true
   fi
   rm -f \
-    /etc/opt/chrome/policies/managed/dorabora.json \
     /etc/chromium/policies/managed/dorabora.json \
-    /etc/brave/policies/managed/dorabora.json \
-    /etc/opt/edge/policies/managed/dorabora.json \
-    /etc/vivaldi/policies/managed/dorabora.json \
-    /etc/opt/chrome/native-messaging-hosts/com.dorabora.daemon.json \
+    /etc/opt/chrome/policies/managed/dorabora.json \
     /etc/chromium/native-messaging-hosts/com.dorabora.daemon.json \
-    /etc/brave/native-messaging-hosts/com.dorabora.daemon.json \
-    /etc/opt/edge/native-messaging-hosts/com.dorabora.daemon.json \
-    /etc/vivaldi/native-messaging-hosts/com.dorabora.daemon.json \
-    /etc/firefox/policies/policies.json \
-    /usr/lib/mozilla/native-messaging-hosts/com.dorabora.daemon.json || true
+    /etc/opt/chrome/native-messaging-hosts/com.dorabora.daemon.json || true
 fi
 
 exit 0

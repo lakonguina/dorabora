@@ -57,14 +57,7 @@ pub fn protected_system_paths() -> &'static [&'static str] {
             "/Library/LaunchDaemons/com.dorabora.watchdog.plist",
             "/Library/Google/Chrome/NativeMessagingHosts/com.dorabora.daemon.json",
             "/Library/Application Support/Chromium/NativeMessagingHosts/com.dorabora.daemon.json",
-            "/Library/Application Support/BraveSoftware/Brave-Browser/NativeMessagingHosts/com.dorabora.daemon.json",
-            "/Library/Application Support/Microsoft Edge/NativeMessagingHosts/com.dorabora.daemon.json",
-            "/Library/Application Support/Mozilla/NativeMessagingHosts/com.dorabora.daemon.json",
-            "/Library/Managed Preferences/com.google.Chrome.plist",
             "/Library/Managed Preferences/org.chromium.Chromium.plist",
-            "/Library/Managed Preferences/com.brave.Browser.plist",
-            "/Library/Managed Preferences/com.microsoft.edgemac.plist",
-            "/Applications/Firefox.app/Contents/Resources/distribution/policies.json",
         ]
     }
     #[cfg(target_os = "windows")]
@@ -93,18 +86,10 @@ pub const PROTECTED_SYSTEM_PATHS: &[&str] = &[
     "/lib/systemd/system/dorabora-watchdog.service",
     "/lib/systemd/system/dorabora-watchdog.timer",
     "/var/lib/dpkg/info/dorabora.prerm",
-    "/etc/opt/chrome/policies/managed/dorabora.json",
     "/etc/chromium/policies/managed/dorabora.json",
-    "/etc/brave/policies/managed/dorabora.json",
-    "/etc/opt/edge/policies/managed/dorabora.json",
-    "/etc/vivaldi/policies/managed/dorabora.json",
-    "/etc/opt/chrome/native-messaging-hosts/com.dorabora.daemon.json",
+    "/etc/opt/chrome/policies/managed/dorabora.json",
     "/etc/chromium/native-messaging-hosts/com.dorabora.daemon.json",
-    "/etc/brave/native-messaging-hosts/com.dorabora.daemon.json",
-    "/etc/opt/edge/native-messaging-hosts/com.dorabora.daemon.json",
-    "/etc/vivaldi/native-messaging-hosts/com.dorabora.daemon.json",
-    "/etc/firefox/policies/policies.json",
-    "/usr/lib/mozilla/native-messaging-hosts/com.dorabora.daemon.json",
+    "/etc/opt/chrome/native-messaging-hosts/com.dorabora.daemon.json",
 ];
 
 fn set_path_immutable(path: &Path, immutable: bool) {

@@ -11,6 +11,20 @@ $OutDir = Join-Path $RootDir 'desktop\release'
 New-Item -ItemType Directory -Force -Path $OutDir | Out-Null
 Get-ChildItem -Path $OutDir -Filter '*_windows_x64*' -ErrorAction SilentlyContinue | Remove-Item -Force
 
+$CacheDir = Join-Path $env:USERPROFILE '.cache\dorabora\chromium-win'
+$ChromeSrc = Join-Path $CacheDir 'chrome-win'
+
+if (-not (Test-Path (Join-Path $ChromeSrc 'chrome.exe'))) {
+  Write-Host '==> Downloading official Pure Chromium Win_x64 snapshot...'
+  New-Item -ItemType Directory -Force -Path $CacheDir | Out-Null
+  $Rev = (Invoke-RestMethod -Uri 'https://www.googleapis.com/download/storage/v1/b/chromium-browser-snapshots/o/Win_x64%2FLAST_CHANGE?alt=media').ToString().Trim()
+  $ZipPath = Join-Path $CacheDir "chrome-win-$Rev.zip"
+  curl.exe -fL --retry 3 "https://www.googleapis.com/download/storage/v1/b/chromium-browser-snapshots/o/Win_x64%2F$Rev%2Fchrome-win.zip?alt=media" -o $ZipPath
+  if (Test-Path $ChromeSrc) { Remove-Item -Recurse -Force $ChromeSrc }
+  Expand-Archive -Path $ZipPath -DestinationPath $CacheDir -Force
+  Remove-Item -Force $ZipPath
+}
+
 Write-Host '==> Building Rust release binaries (dorabora_daemon, dorabora_nmh, dorabora_launcher)...'
 cargo build --release --manifest-path (Join-Path $RootDir 'Cargo.toml') -p dorabora_daemon --bins
 
@@ -35,6 +49,8 @@ if ($env:SKIP_UI_BUILD -ne '1') {
 $ExtDir = Join-Path $RootDir 'desktop\extension'
 $ExtUiDir = Join-Path $ExtDir 'ui'
 if (Test-Path $ExtUiDir) { Remove-Item -Recurse -Force $ExtUiDir }
+Copy-Item -Recurse -Force (Join-Path $RootDir 'ui\dist') $ExtUiDir
+Copy-Item -Force (Join-Path $ExtUiDir 'index.html') (Join-Path $ExtUiDir 'newtab.html')
 $ExtIcons = Join-Path $ExtDir 'icons'
 New-Item -ItemType Directory -Force -Path $ExtIcons | Out-Null
 foreach ($sz in @(16, 48, 128)) {
@@ -43,14 +59,14 @@ foreach ($sz in @(16, 48, 128)) {
 
 $WorkDir = Join-Path ([System.IO.Path]::GetTempPath()) ("dorabora-win-" + [Guid]::NewGuid().ToString('N'))
 $StageDir = Join-Path $WorkDir 'stage'
-New-Item -ItemType Directory -Force -Path (Join-Path $StageDir 'resources') | Out-Null
+New-Item -ItemType Directory -Force -Path (Join-Path $StageDir 'resources\chromium') | Out-Null
 
 try {
-  Copy-Item -Recurse -Force (Join-Path $RootDir 'ui\dist') (Join-Path $StageDir 'resources\ui')
+  Copy-Item -Recurse -Force $ChromeSrc (Join-Path $StageDir 'chromium')
   Copy-Item -Recurse -Force $ExtDir (Join-Path $StageDir 'resources\extension')
   Get-ChildItem -Path (Join-Path $StageDir 'resources\extension') -Filter '*.test.mjs' -ErrorAction SilentlyContinue | Remove-Item -Force
-  Remove-Item -Force (Join-Path $StageDir 'resources\extension\floating_nav_content.js') -ErrorAction SilentlyContinue
-  Remove-Item -Force (Join-Path $StageDir 'resources\extension\cloud_sync.js') -ErrorAction SilentlyContinue
+  Copy-Item -Recurse -Force (Join-Path $RootDir 'desktop\chromium\theme') (Join-Path $StageDir 'resources\chromium\theme')
+  Remove-Item -Force (Join-Path $StageDir 'resources\chromium\theme\Cached Theme.pak') -ErrorAction SilentlyContinue
 
   Copy-Item -Force (Join-Path $RootDir 'target\release\dorabora_daemon.exe') (Join-Path $StageDir 'dorabora_daemon.exe')
   Copy-Item -Force (Join-Path $RootDir 'target\release\dorabora_nmh.exe') (Join-Path $StageDir 'dorabora_nmh.exe')
@@ -85,30 +101,12 @@ $Manifest = @"
 "@
 [System.IO.File]::WriteAllText($ManifestPath, $Manifest, [System.Text.UTF8Encoding]::new($false))
 
-$FfManifestPath = Join-Path $Here 'com.dorabora.daemon.firefox.json'
-if (Test-Path $FfManifestPath) { attrib.exe -R $FfManifestPath | Out-Null }
-$FfManifest = @"
-{
-  "name": "com.dorabora.daemon",
-  "description": "Dorabora system blocking daemon bridge",
-  "path": "$NmhPath",
-  "type": "stdio",
-  "allowed_extensions": [
-    "dorabora@dorabora.cc"
-  ]
-}
-"@
-[System.IO.File]::WriteAllText($FfManifestPath, $FfManifest, [System.Text.UTF8Encoding]::new($false))
-
 foreach ($RegKey in @(
-  'HKLM\SOFTWARE\Google\Chrome\NativeMessagingHosts\com.dorabora.daemon',
   'HKLM\SOFTWARE\Chromium\NativeMessagingHosts\com.dorabora.daemon',
-  'HKLM\SOFTWARE\BraveSoftware\Brave-Browser\NativeMessagingHosts\com.dorabora.daemon',
-  'HKLM\SOFTWARE\Microsoft\Edge\NativeMessagingHosts\com.dorabora.daemon'
+  'HKLM\SOFTWARE\Google\Chrome\NativeMessagingHosts\com.dorabora.daemon'
 )) {
   reg.exe add $RegKey /ve /t REG_SZ /d $ManifestPath /f | Out-Null
 }
-reg.exe add 'HKLM\SOFTWARE\Mozilla\NativeMessagingHosts\com.dorabora.daemon' /ve /t REG_SZ /d $FfManifestPath /f | Out-Null
 
 $Runner = Join-Path $Here 'run-daemon.cmd'
 if (Test-Path $Runner) { attrib.exe -R $Runner | Out-Null }
@@ -177,16 +175,9 @@ attrib.exe -R (Join-Path $Here 'run-daemon.cmd') | Out-Null
 attrib.exe -R (Join-Path $Here 'uninstall-service.ps1') | Out-Null
 attrib.exe -R (Join-Path $Here 'unins000.exe') | Out-Null
 foreach ($RegKey in @(
-  'HKLM\SOFTWARE\Google\Chrome\NativeMessagingHosts\com.dorabora.daemon',
   'HKLM\SOFTWARE\Chromium\NativeMessagingHosts\com.dorabora.daemon',
-  'HKLM\SOFTWARE\BraveSoftware\Brave-Browser\NativeMessagingHosts\com.dorabora.daemon',
-  'HKLM\SOFTWARE\Microsoft\Edge\NativeMessagingHosts\com.dorabora.daemon',
-  'HKLM\SOFTWARE\Mozilla\NativeMessagingHosts\com.dorabora.daemon',
-  'HKLM\SOFTWARE\Policies\Google\Chrome\ExtensionInstallForcelist',
-  'HKLM\SOFTWARE\Policies\Chromium\ExtensionInstallForcelist',
-  'HKLM\SOFTWARE\Policies\BraveSoftware\Brave\ExtensionInstallForcelist',
-  'HKLM\SOFTWARE\Policies\Microsoft\Edge\ExtensionInstallForcelist',
-  'HKLM\SOFTWARE\Policies\Mozilla\Firefox'
+  'HKLM\SOFTWARE\Google\Chrome\NativeMessagingHosts\com.dorabora.daemon',
+  'HKLM\SOFTWARE\Policies\Chromium\ExtensionInstallForcelist'
 )) {
   reg.exe delete $RegKey /f | Out-Null
 }
@@ -213,14 +204,14 @@ if (Test-Path $DataDir) {
   if (-not (Test-Path $Iscc)) {
     throw "Inno Setup 6 compiler not found at $Iscc"
   }
-  Write-Host '==> Building lightweight Dorabora Windows Setup .exe via Inno Setup 6...'
+  Write-Host '==> Building Dorabora Windows Setup .exe via Inno Setup 6...'
   $IssPath = Join-Path $RootDir 'desktop\packaging\windows\dorabora.iss'
   & $Iscc "/DMyAppVersion=$Version" "/DStageDir=$StageDir" "/DOutDir=$OutDir" $IssPath
   if ($LASTEXITCODE -ne 0) {
     throw "Inno Setup failed with exit code $LASTEXITCODE"
   }
 
-  Write-Host "Done! Lightweight Windows installer generated in ${OutDir}:"
+  Write-Host "Done! Windows installers generated in ${OutDir}:"
   Get-ChildItem $OutDir
 } finally {
   if (Test-Path $WorkDir) { Remove-Item -Recurse -Force $WorkDir -ErrorAction SilentlyContinue }
