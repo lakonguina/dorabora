@@ -12,9 +12,10 @@ use dorabora_core::telemetry::{
     ActivityPlatform, ActivitySample, ActivityTracker, TelemetryConfig,
 };
 use dorabora_core::{
-    blocklist_presets as core_presets, default_services as core_services,
-    element_catalog as core_elements, expand_blocklist_sources as core_expand_sources,
-    format_delay as core_format_delay, parse_and_merge_blocklists as core_parse_merge_blocklists,
+    blocklist_presets as core_presets, bundled_supplement_for_source as core_bundled_supplement,
+    default_services as core_services, element_catalog as core_elements,
+    expand_blocklist_sources as core_expand_sources, format_delay as core_format_delay,
+    parse_and_merge_blocklists as core_parse_merge_blocklists,
     parse_blocklist as core_parse_blocklist, suffix_match as core_suffix_match, time, url_rules,
     Bookmark, CoreRpcResponse, DownloadEntry, ElementRule, PendingKind, ReconcilePlan, RuleList,
     ServiceDef, Snapshot, Store, StoreState, Window, DELAY_CHOICES_MINUTES,
@@ -790,7 +791,11 @@ impl CoreStore {
         raw_texts: Vec<String>,
         target_list_id: Option<String>,
     ) -> Result<String, CoreError> {
-        let domains = core_parse_merge_blocklists(raw_texts.iter().map(String::as_str));
+        let mut chunks: Vec<&str> = raw_texts.iter().map(String::as_str).collect();
+        if let Some(supp) = core_bundled_supplement(&source_url) {
+            chunks.push(supp);
+        }
+        let domains = core_parse_merge_blocklists(chunks);
         self.mutate(|s| {
             let list_id = s.create_list(&name, Some(source_url));
             s.set_import_domains(&list_id, domains);
@@ -818,12 +823,21 @@ impl CoreStore {
         list_id: String,
         raw_texts: Vec<String>,
     ) -> Result<bool, CoreError> {
-        let domains = core_parse_merge_blocklists(raw_texts.iter().map(String::as_str));
-        if domains.is_empty() {
-            return Ok(false);
-        }
         self.mutate(|s| {
-            if !s.rule_lists().iter().any(|l| l.id == list_id) {
+            let Some(source_url) = s
+                .rule_lists()
+                .into_iter()
+                .find(|l| l.id == list_id)
+                .and_then(|l| l.source_url)
+            else {
+                return false;
+            };
+            let mut chunks: Vec<&str> = raw_texts.iter().map(String::as_str).collect();
+            if let Some(supp) = core_bundled_supplement(&source_url) {
+                chunks.push(supp);
+            }
+            let domains = core_parse_merge_blocklists(chunks);
+            if domains.is_empty() {
                 return false;
             }
             s.mark_import_refreshed(&list_id, time::now_ms());

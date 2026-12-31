@@ -25,6 +25,7 @@ class TickReceiver : BroadcastReceiver() {
             }
             Thread {
                 try {
+                    runCatching { ImportedLists.seedBuiltins(app) }
                     runCatching { PolicyManager.reconcile(app) }
                         .onFailure { FirebaseCloud.recordNonFatal(app, it, "tick_reconcile") }
                     Updater.checkInBackground(app)

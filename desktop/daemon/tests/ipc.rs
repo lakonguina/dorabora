@@ -349,6 +349,8 @@ fn builtin_nitter_seed_is_one_shot() {
     let mut store = Store::new();
     assert!(store.seed_builtin_blocklists());
     assert!(store.is_domain_import_blocked("nitter.net"));
+    assert!(store.is_domain_import_blocked("redlib.catsarch.com"));
+    assert!(store.is_domain_import_blocked("safereddit.com"));
     // Second call is a no-op even after deletion.
     let nitter_id = store
         .rule_lists()
@@ -356,9 +358,17 @@ fn builtin_nitter_seed_is_one_shot() {
         .find(|l| l.name == "Nitter instances")
         .unwrap()
         .id;
+    let redlib_id = store
+        .rule_lists()
+        .into_iter()
+        .find(|l| l.name == "Redlib instances")
+        .unwrap()
+        .id;
     store.delete_list(&nitter_id);
+    store.delete_list(&redlib_id);
     assert!(!store.seed_builtin_blocklists());
     assert!(!store.is_domain_import_blocked("nitter.net"));
+    assert!(!store.is_domain_import_blocked("redlib.catsarch.com"));
 }
 
 #[test]

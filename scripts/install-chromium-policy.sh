@@ -25,6 +25,7 @@ for dir in /etc/chromium/policies/managed /etc/opt/chrome/policies/managed; do
   "IncognitoModeAvailability": 1,
   "BrowserGuestModeEnabled": false,
   "BrowserAddPersonEnabled": false,
+  "DnsOverHttpsMode": "off",
   "NTPFooterExtensionAttributionEnabled": false,
   "NTPFooterManagementNoticeEnabled": false,
   "ExtensionInstallForcelist": [

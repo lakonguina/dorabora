@@ -12,6 +12,7 @@ DESKTOP_EXT_DIR = ROOT / "desktop" / "extension"
 ANDROID_EXT_DIR = ROOT / "app" / "src" / "main" / "assets" / "gecko_extension"
 
 CATALOG = [
+    ("google.com", "Strict SafeSearch (all search engines)", "safesearch"),
     ("x.com", "Feed", "feedx"),
     ("x.com", "Right sidebar", "sidebarx"),
     ("x.com", "Explore page", "xexplore"),

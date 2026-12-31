@@ -52,6 +52,8 @@ object Config {
      * real `<article>` tags) so they survive localisation and class-name churn.
      */
     val elementCatalog: List<ElementRule> = listOf(
+        // Search engines
+        ElementRule("google.com", "Strict SafeSearch (all search engines)", "safesearch", "Adult & NSFW"),
         // X / Twitter
         ElementRule("x.com", "Feed", "feedx", "Social & Feeds"),
         ElementRule("x.com", "Right sidebar", "sidebarx", "Social & Feeds"),

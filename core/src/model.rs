@@ -206,6 +206,8 @@ pub struct StoreState {
     #[serde(default)]
     pub nitter_seeded: bool,
     #[serde(default)]
+    pub redlib_seeded: bool,
+    #[serde(default)]
     pub uninstall_authorized: bool,
 
     #[serde(default)]
@@ -270,6 +272,7 @@ impl Default for StoreState {
             firewall_lockdown: false,
             repaired: false,
             nitter_seeded: false,
+            redlib_seeded: false,
             uninstall_authorized: false,
             pending: Vec::new(),
             tighten_at: BTreeMap::new(),

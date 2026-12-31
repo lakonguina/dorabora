@@ -3,12 +3,14 @@ import test from 'node:test';
 
 import {
   buildDnrRulesFromPatterns,
+  buildSafeSearchDnrRules,
   buildStatsOverviewQuery,
   createScrollPillTracker,
   DEFAULT_CLOUD_API_URL,
   isAllowedCloudApiUrl,
   isBlockedSsrfHost,
   normalizeCloudApiUrl,
+  SAFESEARCH_ELEMENT_ID,
 } from './net_guards.js';
 
 test('isBlockedSsrfHost blocks loopback, private LAN, link-local metadata, and IPv6 ULA/mapped IPs', () => {
@@ -110,6 +112,39 @@ test('buildDnrRulesFromPatterns compiles domain and path filters cleanly and enf
     2,
   );
   assert.equal(capped.length, 2);
+});
+
+test('buildSafeSearchDnrRules emits queryTransform rules for major search engines', () => {
+  assert.equal(
+    SAFESEARCH_ELEMENT_ID,
+    'google.com|Strict SafeSearch (all search engines)',
+  );
+  const rules = buildSafeSearchDnrRules(10);
+  assert.equal(rules.length, 7);
+  assert.equal(rules[0].id, 10);
+  assert.equal(rules[6].id, 16);
+  for (const r of rules) {
+    assert.equal(r.priority, 2);
+    assert.equal(r.action.type, 'redirect');
+    assert.ok(
+      Array.isArray(
+        r.action.redirect.transform.queryTransform.addOrReplaceParams,
+      ),
+    );
+    assert.deepEqual(r.condition.resourceTypes, ['main_frame']);
+    assert.equal(typeof r.condition.regexFilter, 'string');
+  }
+  const googleRe = new RegExp(rules[0].condition.regexFilter);
+  assert.equal(googleRe.test('https://www.google.fr/search?q=test'), true);
+  assert.equal(googleRe.test('https://accounts.google.com/signin'), false);
+  assert.equal(googleRe.test('https://docs.google.com/document/d/1'), false);
+
+  const bingRe = new RegExp(rules[1].condition.regexFilter);
+  assert.equal(bingRe.test('https://www.bing.com/videos/search?q=test'), true);
+
+  const ddgRe = new RegExp(rules[2].condition.regexFilter);
+  assert.equal(ddgRe.test('https://duckduckgo.com/?q=test&iax=images'), true);
+  assert.equal(ddgRe.test('https://duckduckgo.com/'), false);
 });
 
 test('createScrollPillTracker implements Safari-style hide on downward scroll and reveal on upward scroll', () => {

@@ -7,9 +7,10 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
 use crate::catalog::{
-    default_services, is_legacy_stevenblack_adult_url, ServiceDef, ADULT_MEGALIST_PRIMARY_URL,
-    BUNDLED_NITTER_LIST, GAMBLING_MEGALIST_PRIMARY_URL, LEGACY_STEVENBLACK_GAMBLING_URL,
-    NITTER_SOURCE_URL,
+    bundled_supplement_for_source, default_services, is_legacy_stevenblack_adult_url, ServiceDef,
+    ADULT_MEGALIST_PRIMARY_URL, BUNDLED_NITTER_LIST, BUNDLED_REDLIB_LIST,
+    GAMBLING_MEGALIST_PRIMARY_URL, LEGACY_STEVENBLACK_GAMBLING_URL, NITTER_SOURCE_URL,
+    REDLIB_SOURCE_URL,
 };
 use crate::cosmetics::build_cosmetic_script;
 use crate::imported::{parse_blocklist, suffix_match};
@@ -2243,28 +2244,85 @@ impl Store {
         out
     }
 
-    /// Seeds the bundled Nitter-instances blocklist once on fresh installations.
-    /// Returns `true` if the list was created during this call.
+    /// Seeds the bundled Nitter & Redlib instance blocklists once per installation and merges
+    /// newly bundled domains into existing built-in / adult lists on upgrade.
+    /// Returns `true` if any list was created or expanded during this call.
     pub fn seed_builtin_blocklists(&mut self) -> bool {
-        if self.state.nitter_seeded {
-            return false;
+        let mut changed = false;
+
+        if !self.state.nitter_seeded {
+            self.state.nitter_seeded = true;
+            if !self
+                .state
+                .rule_lists
+                .iter()
+                .any(|l| l.source_url.as_deref() == Some(NITTER_SOURCE_URL))
+            {
+                let domains = parse_blocklist(BUNDLED_NITTER_LIST);
+                if !domains.is_empty() {
+                    let id =
+                        self.create_list("Nitter instances", Some(NITTER_SOURCE_URL.to_string()));
+                    self.set_import_domains(&id, domains);
+                    changed = true;
+                }
+            }
         }
-        self.state.nitter_seeded = true;
-        if self
+
+        if !self.state.redlib_seeded {
+            self.state.redlib_seeded = true;
+            if !self
+                .state
+                .rule_lists
+                .iter()
+                .any(|l| l.source_url.as_deref() == Some(REDLIB_SOURCE_URL))
+            {
+                let domains = parse_blocklist(BUNDLED_REDLIB_LIST);
+                if !domains.is_empty() {
+                    let id =
+                        self.create_list("Redlib instances", Some(REDLIB_SOURCE_URL.to_string()));
+                    self.set_import_domains(&id, domains);
+                    changed = true;
+                }
+            }
+        }
+
+        // Upgrade existing non-deleted lists with any newly bundled domains immediately offline.
+        let existing_targets: Vec<(String, &'static str)> = self
             .state
             .rule_lists
             .iter()
-            .any(|l| l.source_url.as_deref() == Some(NITTER_SOURCE_URL))
-        {
-            return false;
+            .filter_map(|l| {
+                let url = l.source_url.as_deref()?;
+                let supp = bundled_supplement_for_source(url)?;
+                Some((l.id.clone(), supp))
+            })
+            .collect();
+
+        for (list_id, supp_text) in existing_targets {
+            let supp_domains = parse_blocklist(supp_text);
+            if supp_domains.is_empty() {
+                continue;
+            }
+            let needs_merge = match self.imported_domains.get(&list_id) {
+                Some(cur) => supp_domains
+                    .iter()
+                    .any(|d| !crate::imported::suffix_match(d, cur)),
+                None => true,
+            };
+            if needs_merge {
+                let mut merged = self
+                    .imported_domains
+                    .get(&list_id)
+                    .cloned()
+                    .unwrap_or_default();
+                merged.extend(supp_domains);
+                crate::imported::prune_redundant_subdomains(&mut merged);
+                self.set_import_domains(&list_id, merged);
+                changed = true;
+            }
         }
-        let domains = parse_blocklist(BUNDLED_NITTER_LIST);
-        if domains.is_empty() {
-            return false;
-        }
-        let id = self.create_list("Nitter instances", Some(NITTER_SOURCE_URL.to_string()));
-        self.set_import_domains(&id, domains);
-        true
+
+        changed
     }
 
     pub fn next_window_boundary_ms(&self) -> Option<i64> {

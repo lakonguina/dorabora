@@ -49,7 +49,7 @@ object ImportedLists {
         Thread { runCatching { refresh(app) } }.apply { isDaemon = true }.start()
     }
 
-    /** Seeds the bundled Nitter-instances blocklist once via the shared Rust core. */
+    /** Seeds the bundled Nitter & Redlib instance blocklists once via the shared Rust core. */
     fun seedBuiltins(context: Context) {
         val store = Store.get(context)
         if (runCatching { store.core.seedBuiltinBlocklists() }.getOrDefault(false)) {

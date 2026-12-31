@@ -10,6 +10,8 @@ export const FIREBASE_INIT_JSON_URL =
 export const DEFAULT_CLOUD_API_URL =
   'https://europe-west1-dorabora.cloudfunctions.net/api';
 export const MAX_DNR_RULES = 4500;
+export const SAFESEARCH_ELEMENT_ID =
+  'google.com|Strict SafeSearch (all search engines)';
 export const MAX_FETCH_BYTES = 15 * 1024 * 1024;
 export const FETCH_TIMEOUT_MS = 10_000;
 
@@ -167,6 +169,72 @@ export function buildDnrRulesFromPatterns(
     });
   }
   return rules;
+}
+
+/**
+ * Network-level DeclarativeNetRequest queryTransform rules enforcing Strict
+ * SafeSearch before search-engine requests leave Chromium (zero flicker).
+ */
+export function buildSafeSearchDnrRules(startId = 1) {
+  let nextId = Math.max(1, Math.trunc(Number(startId) || 1));
+  const specs = [
+    {
+      regexFilter:
+        '^https?://(www\\.|images\\.|video\\.)?google\\.([a-z]{2,3}|co\\.[a-z]{2}|com\\.[a-z]{2})/(search|images|videosearch)\\?',
+      params: [
+        { key: 'safe', value: 'active' },
+        { key: 'ssui', value: 'on' },
+      ],
+    },
+    {
+      regexFilter:
+        '^https?://(www\\.|cn\\.)?bing\\.com/(images/|videos/|news/)?search\\?',
+      params: [{ key: 'adlt', value: 'strict' }],
+    },
+    {
+      regexFilter: '^https?://([a-z0-9-]+\\.)?duckduckgo\\.com/\\?(.*&)?q=',
+      params: [{ key: 'kp', value: '1' }],
+    },
+    {
+      regexFilter:
+        '^https?://search\\.brave\\.com/(search|images|videos|news)\\?',
+      params: [{ key: 'safesearch', value: 'strict' }],
+    },
+    {
+      regexFilter: '^https?://(www\\.)?ecosia\\.org/(search|images|videos)\\?',
+      params: [{ key: 'safe', value: 'active' }],
+    },
+    {
+      regexFilter: '^https?://(www\\.)?qwant\\.com/\\?(.*&)?q=',
+      params: [
+        { key: 's', value: '2' },
+        { key: 'safe', value: '1' },
+      ],
+    },
+    {
+      regexFilter: '^https?://([a-z0-9-]+\\.)?search\\.yahoo\\.com/search',
+      params: [{ key: 'vm', value: 'r' }],
+    },
+  ];
+
+  return specs.map((spec) => ({
+    id: nextId++,
+    priority: 2,
+    action: {
+      type: 'redirect',
+      redirect: {
+        transform: {
+          queryTransform: {
+            addOrReplaceParams: spec.params,
+          },
+        },
+      },
+    },
+    condition: {
+      regexFilter: spec.regexFilter,
+      resourceTypes: ['main_frame'],
+    },
+  }));
 }
 
 /**

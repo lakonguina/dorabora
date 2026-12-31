@@ -2,6 +2,7 @@
   "IncognitoModeAvailability": 1,
   "BrowserGuestModeEnabled": false,
   "BrowserAddPersonEnabled": false,
+  "DnsOverHttpsMode": "off",
   "NTPFooterExtensionAttributionEnabled": false,
   "NTPFooterManagementNoticeEnabled": false,
   "ExtensionInstallForcelist": [

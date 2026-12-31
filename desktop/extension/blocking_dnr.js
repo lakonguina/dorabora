@@ -5,7 +5,12 @@
  */
 
 import { blockedPageUrl, sendDaemonRpc } from './daemon_rpc.js';
-import { buildDnrRulesFromPatterns } from './net_guards.js';
+import {
+  buildDnrRulesFromPatterns,
+  buildSafeSearchDnrRules,
+  MAX_DNR_RULES,
+  SAFESEARCH_ELEMENT_ID,
+} from './net_guards.js';
 
 /**
  * Configures Chrome's proxy settings when `dorabora_daemon` runs its exempt
@@ -95,12 +100,21 @@ export async function applySnapshotState(snapshot) {
     });
   }
 
-  const webKey = JSON.stringify(activeBlockedWeb);
+  const safeSearchActive = activeElements.includes(SAFESEARCH_ELEMENT_ID);
+  const webKey = `${safeSearchActive ? 'ss:1|' : 'ss:0|'}${JSON.stringify(activeBlockedWeb)}`;
   if (webKey !== lastAppliedWebKey) {
     lastAppliedWebKey = webKey;
     const existing = await chrome.declarativeNetRequest.getDynamicRules();
     const removeRuleIds = existing.map((r) => r.id);
-    const addRules = buildDnrRulesFromPatterns(activeBlockedWeb, blockedPageUrl);
+    const patternCap = safeSearchActive ? MAX_DNR_RULES - 16 : MAX_DNR_RULES;
+    const addRules = buildDnrRulesFromPatterns(
+      activeBlockedWeb,
+      blockedPageUrl,
+      patternCap,
+    );
+    if (safeSearchActive) {
+      addRules.push(...buildSafeSearchDnrRules(addRules.length + 1));
+    }
 
     await chrome.declarativeNetRequest.updateDynamicRules({
       removeRuleIds,

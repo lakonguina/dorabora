@@ -8,6 +8,7 @@ use crate::catalog::element_catalog;
 
 fn bundled_rule_payloads(ext_id: &str) -> (Option<&'static str>, Option<&'static str>) {
     match ext_id {
+        "safesearch" => (None, Some(include_str!("../../rules/safesearch/hide.js"))),
         "feedx" => (
             Some(include_str!("../../rules/feedx/hide.css")),
             Some(include_str!("../../rules/feedx/hide.js")),
@@ -69,7 +70,18 @@ pub fn build_cosmetic_script(enabled_elements: &BTreeSet<String>) -> String {
          if (window.__doraboraCosmeticsApplied) return;\n\
          window.__doraboraCosmeticsApplied = true;\n\
          const __doraboraHost = (location.hostname || '').toLowerCase().replace(/\\.+$/, '');\n\
-         function __doraboraMatch(site) {\n\
+         const __doraboraGoogleSearchRe = /^(www\\.|images\\.|video\\.)?google\\.([a-z]{2,3}|co\\.[a-z]{2}|com\\.[a-z]{2})$/;\n\
+         function __doraboraIsSearchHost(h) {\n\
+           return __doraboraGoogleSearchRe.test(h)\n\
+             || h === 'bing.com' || h === 'www.bing.com' || h === 'cn.bing.com'\n\
+             || h === 'duckduckgo.com' || h.endsWith('.duckduckgo.com')\n\
+             || h === 'search.brave.com'\n\
+             || h === 'ecosia.org' || h === 'www.ecosia.org'\n\
+             || h === 'qwant.com' || h === 'www.qwant.com'\n\
+             || h === 'search.yahoo.com' || h.endsWith('.search.yahoo.com');\n\
+         }\n\
+         function __doraboraMatch(site, extId) {\n\
+           if (extId === 'safesearch') return __doraboraIsSearchHost(__doraboraHost);\n\
            if (__doraboraHost === site || __doraboraHost.endsWith('.' + site)) return true;\n\
            if (site === 'x.com' && (__doraboraHost === 'twitter.com' || __doraboraHost.endsWith('.twitter.com'))) return true;\n\
            return false;\n\
@@ -106,16 +118,19 @@ pub fn build_cosmetic_script(enabled_elements: &BTreeSet<String>) -> String {
             continue;
         }
         let site_json = serde_json::to_string(&rule.site).unwrap_or_else(|_| "\"\"".into());
+        let ext_json = serde_json::to_string(&rule.ext_id).unwrap_or_else(|_| "\"\"".into());
         if let Some(css) = css_opt {
             let css_json = serde_json::to_string(css).unwrap_or_else(|_| "\"\"".into());
             let style_id = serde_json::to_string(&format!("dorabora-rule-{}", rule.ext_id))
                 .unwrap_or_else(|_| "\"dorabora-rule\"".into());
             out.push_str(&format!(
-                "if (__doraboraMatch({site_json})) {{ __doraboraInjectCss({style_id}, {css_json}); }}\n"
+                "if (__doraboraMatch({site_json}, {ext_json})) {{ __doraboraInjectCss({style_id}, {css_json}); }}\n"
             ));
         }
         if let Some(js) = js_opt {
-            out.push_str(&format!("if (__doraboraMatch({site_json})) {{\n{js}\n}}\n"));
+            out.push_str(&format!(
+                "if (__doraboraMatch({site_json}, {ext_json})) {{\n{js}\n}}\n"
+            ));
         }
     }
 

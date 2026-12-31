@@ -10,6 +10,14 @@ pub const NITTER_SOURCE_URL: &str =
     "https://raw.githubusercontent.com/lakonguina/dorabora/main/blocklists/nitter.txt";
 pub const BUNDLED_NITTER_LIST: &str = include_str!("../../blocklists/nitter.txt");
 
+pub const REDLIB_SOURCE_URL: &str =
+    "https://raw.githubusercontent.com/lakonguina/dorabora/main/blocklists/redlib.txt";
+pub const BUNDLED_REDLIB_LIST: &str = include_str!("../../blocklists/redlib.txt");
+
+pub const NSFW_BYPASSES_SOURCE_URL: &str =
+    "https://raw.githubusercontent.com/lakonguina/dorabora/main/blocklists/nsfw-bypasses.txt";
+pub const BUNDLED_NSFW_BYPASSES_LIST: &str = include_str!("../../blocklists/nsfw-bypasses.txt");
+
 /// Canonical primary URL for the multi-country adult/NSFW mega-blocklist (~626,000+ root domains).
 pub const ADULT_MEGALIST_PRIMARY_URL: &str = "https://nsfw.oisd.nl/domainswild2";
 
@@ -17,11 +25,30 @@ pub const ADULT_MEGALIST_PRIMARY_URL: &str = "https://nsfw.oisd.nl/domainswild2"
 /// - OISD NSFW (`nsfw.oisd.nl/domainswild2`, 506k+ wildcard root domains incl. UT1 Capitole France, updated hourly)
 /// - HaGeZi NSFW (`hagezi/dns-blocklists`, 315k+ wildcard root domains across EU/Asia/RU/LATAM, updated every 8h)
 /// - ShadowWhisperer Adult (`ShadowWhisperer/BlockLists`, 218k+ curated adult sites & mirrors)
+/// - Dorabora NSFW Bypasses (`blocklists/nsfw-bypasses.txt`, uncensored metasearch, AI NSFW, leak hosts & scrapers)
 pub const ADULT_MEGALIST_SOURCES: &[&str] = &[
     "https://nsfw.oisd.nl/domainswild2",
     "https://raw.githubusercontent.com/hagezi/dns-blocklists/main/wildcard/nsfw-onlydomains.txt",
     "https://raw.githubusercontent.com/ShadowWhisperer/BlockLists/master/Lists/Adult",
+    NSFW_BYPASSES_SOURCE_URL,
 ];
+
+/// Returns bundled offline domain text that supplements `source_url` even before remote refresh.
+pub fn bundled_supplement_for_source(source_url: &str) -> Option<&'static str> {
+    let trimmed = source_url.trim();
+    if trimmed == NITTER_SOURCE_URL {
+        Some(BUNDLED_NITTER_LIST)
+    } else if trimmed == REDLIB_SOURCE_URL {
+        Some(BUNDLED_REDLIB_LIST)
+    } else if trimmed == NSFW_BYPASSES_SOURCE_URL
+        || trimmed == ADULT_MEGALIST_PRIMARY_URL
+        || is_legacy_stevenblack_adult_url(trimmed)
+    {
+        Some(BUNDLED_NSFW_BYPASSES_LIST)
+    } else {
+        None
+    }
+}
 
 pub fn is_legacy_stevenblack_adult_url(url: &str) -> bool {
     let trimmed = url.trim();
@@ -161,6 +188,13 @@ impl ElementRule {
 
 pub fn element_catalog() -> Vec<ElementRule> {
     vec![
+        // Search engines
+        ElementRule::new(
+            "google.com",
+            "Strict SafeSearch (all search engines)",
+            "safesearch",
+            CATEGORY_ADULT,
+        ),
         // X / Twitter
         ElementRule::new("x.com", "Feed", "feedx", CATEGORY_SOCIAL),
         ElementRule::new("x.com", "Right sidebar", "sidebarx", CATEGORY_SOCIAL),
@@ -250,6 +284,83 @@ pub fn default_services() -> Vec<ServiceDef> {
             packages: &[],
             linux_apps: &[],
             domain: Some("fansly.com"),
+            category: CATEGORY_ADULT,
+        },
+        ServiceSeed {
+            label: "Fanvue",
+            packages: &[],
+            linux_apps: &[],
+            domain: Some("fanvue.com"),
+            category: CATEGORY_ADULT,
+        },
+        ServiceSeed {
+            label: "MYM",
+            packages: &[],
+            linux_apps: &[],
+            domain: Some("mym.fans"),
+            category: CATEGORY_ADULT,
+        },
+        ServiceSeed {
+            label: "Pixiv",
+            packages: &["jp.pxv.android"],
+            linux_apps: &["pixiv"],
+            domain: Some("pixiv.net"),
+            category: CATEGORY_ADULT,
+        },
+        ServiceSeed {
+            label: "DeviantArt",
+            packages: &["com.deviantart.android.damobile"],
+            linux_apps: &["deviantart"],
+            domain: Some("deviantart.com"),
+            category: CATEGORY_ADULT,
+        },
+        ServiceSeed {
+            label: "Civitai",
+            packages: &[],
+            linux_apps: &[],
+            domain: Some("civitai.com"),
+            category: CATEGORY_ADULT,
+        },
+        ServiceSeed {
+            label: "JanitorAI",
+            packages: &[],
+            linux_apps: &[],
+            domain: Some("janitorai.com"),
+            category: CATEGORY_ADULT,
+        },
+        ServiceSeed {
+            label: "Chub AI",
+            packages: &[],
+            linux_apps: &[],
+            domain: Some("chub.ai"),
+            category: CATEGORY_ADULT,
+        },
+        ServiceSeed {
+            label: "Archive of Our Own (AO3)",
+            packages: &[],
+            linux_apps: &[],
+            domain: Some("archiveofourown.org"),
+            category: CATEGORY_ADULT,
+        },
+        ServiceSeed {
+            label: "Wattpad",
+            packages: &["wp.wattpad"],
+            linux_apps: &["wattpad"],
+            domain: Some("wattpad.com"),
+            category: CATEGORY_ADULT,
+        },
+        ServiceSeed {
+            label: "Newgrounds",
+            packages: &[],
+            linux_apps: &[],
+            domain: Some("newgrounds.com"),
+            category: CATEGORY_ADULT,
+        },
+        ServiceSeed {
+            label: "itch.io",
+            packages: &[],
+            linux_apps: &["itch"],
+            domain: Some("itch.io"),
             category: CATEGORY_ADULT,
         },
         // Search & AI

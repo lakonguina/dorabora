@@ -6,7 +6,8 @@ use std::process::Command;
 use std::sync::{Arc, Mutex};
 
 use dorabora_core::{
-    cloud::is_blocked_ssrf_host, expand_blocklist_sources, parse_and_merge_blocklists, time,
+    bundled_supplement_for_source, cloud::is_blocked_ssrf_host, expand_blocklist_sources,
+    parse_and_merge_blocklists, time,
 };
 
 use crate::{hide_console_window, DaemonState};
@@ -74,6 +75,9 @@ pub fn fetch_and_parse_blocklist(source_url: &str) -> Result<HashSet<String>, St
         if let Some(text) = fetch_url_text(url) {
             chunks.push(text);
         }
+    }
+    if let Some(supp) = bundled_supplement_for_source(source_url) {
+        chunks.push(supp.to_string());
     }
     if chunks.is_empty() {
         return Err("Could not download blocklist from upstream URL".into());

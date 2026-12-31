@@ -44,6 +44,7 @@ data class TabSessionConfig(
 interface BrowserHostAccess {
     val isActivityAlive: Boolean
     fun isUrlBlocked(url: String): Boolean
+    fun rewriteSafeSearchUrl(url: String): String? = null
     fun recordHistory(url: String, title: String)
     fun recordDownload(url: String, fileName: String)
     fun recordIncognitoOrigin(origin: String)

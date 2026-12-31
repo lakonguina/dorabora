@@ -228,6 +228,10 @@ object PolicyManager {
         for (restriction in HARDENING_RESTRICTIONS) {
             runCatching { dpm.addUserRestriction(admin, restriction) }
         }
+        // Prevent Private DNS (DNS-over-TLS) from bypassing Dorabora's VPN DNS filter (API 29+).
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            runCatching { dpm.addUserRestriction(admin, UserManager.DISALLOW_CONFIG_PRIVATE_DNS) }
+        }
         runCatching {
             dpm.clearPackagePersistentPreferredActivities(admin, pkg)
             val web = IntentFilter(Intent.ACTION_VIEW).apply {
@@ -276,6 +280,9 @@ object PolicyManager {
             runCatching { dpm.clearUserRestriction(admin, UserManager.DISALLOW_DEBUGGING_FEATURES) }
             for (restriction in HARDENING_RESTRICTIONS) {
                 runCatching { dpm.clearUserRestriction(admin, restriction) }
+            }
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                runCatching { dpm.clearUserRestriction(admin, UserManager.DISALLOW_CONFIG_PRIVATE_DNS) }
             }
             runCatching { dpm.clearPackagePersistentPreferredActivities(admin, pkg) }
             runCatching { dpm.setUninstallBlocked(admin, pkg, false) }

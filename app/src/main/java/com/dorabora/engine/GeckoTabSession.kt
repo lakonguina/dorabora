@@ -231,6 +231,13 @@ internal class GeckoTabSession(
                     return GeckoResult.fromValue(AllowOrDeny.DENY)
                 }
 
+                // Native pre-request Strict SafeSearch enforcement (parity with Desktop DNR queryTransform).
+                val safeUrl = host.rewriteSafeSearchUrl(uri)
+                if (safeUrl != null && safeUrl != uri) {
+                    mainHandler.post { loadUrl(safeUrl) }
+                    return GeckoResult.fromValue(AllowOrDeny.DENY)
+                }
+
                 if (request.target == GeckoSession.NavigationDelegate.TARGET_WINDOW_NEW) {
                     val openerOrigin = originOf(currentUrl)
                     if (openerOrigin.isEmpty() || host.effectiveSitePermission(openerOrigin, "popups") != "block") {

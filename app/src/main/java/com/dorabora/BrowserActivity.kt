@@ -97,7 +97,10 @@ class BrowserActivity : ComponentActivity() {
     private lateinit var fileChooserLauncher: ActivityResultLauncher<Intent>
     private lateinit var runtimePermissionLauncher: ActivityResultLauncher<Array<String>>
 
+    @Volatile private var safeSearchEnforced: Boolean = false
+
     private val cosmeticListener: (List<String>) -> Unit = { enabled ->
+        safeSearchEnforced = UrlRules.SAFESEARCH_ELEMENT_ID in enabled
         if (::browserEngine.isInitialized) {
             browserEngine.syncCosmetics(enabled)
         }
@@ -109,6 +112,9 @@ class BrowserActivity : ComponentActivity() {
 
         override fun isUrlBlocked(url: String): Boolean =
             runCatching { store.core.isUrlBlocked(url) }.getOrDefault(false)
+
+        override fun rewriteSafeSearchUrl(url: String): String? =
+            if (safeSearchEnforced) UrlRules.rewriteSafeSearchUrl(url) else null
 
         override fun recordHistory(url: String, title: String) {
             runCatching {
@@ -241,9 +247,11 @@ class BrowserActivity : ComponentActivity() {
         ImportedLists.refreshInBackground(this)
 
         store = Store.get(this)
+        val initialCosmetics = ElementHider.currentState(store)
+        safeSearchEnforced = UrlRules.SAFESEARCH_ELEMENT_ID in initialCosmetics
         browserEngine = GeckoBrowserEngine.get(this).apply {
             warmUp()
-            syncCosmetics(ElementHider.currentState(store))
+            syncCosmetics(initialCosmetics)
         }
         ElementHider.addListener(cosmeticListener)
         pendingLaunchUrl = extractExternalUrl(intent)

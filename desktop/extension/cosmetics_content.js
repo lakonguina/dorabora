@@ -16,7 +16,29 @@
     return;
   }
 
-  function matchesSite(site) {
+  const GOOGLE_SEARCH_HOST_RE =
+    /^(www\.|images\.|video\.)?google\.([a-z]{2,3}|co\.[a-z]{2}|com\.[a-z]{2})$/;
+
+  function isSearchEngineHost(h) {
+    return (
+      GOOGLE_SEARCH_HOST_RE.test(h) ||
+      h === 'bing.com' ||
+      h === 'www.bing.com' ||
+      h === 'cn.bing.com' ||
+      h === 'duckduckgo.com' ||
+      h.endsWith('.duckduckgo.com') ||
+      h === 'search.brave.com' ||
+      h === 'ecosia.org' ||
+      h === 'www.ecosia.org' ||
+      h === 'qwant.com' ||
+      h === 'www.qwant.com' ||
+      h === 'search.yahoo.com' ||
+      h.endsWith('.search.yahoo.com')
+    );
+  }
+
+  function matchesSite(site, extId) {
+    if (extId === 'safesearch') return isSearchEngineHost(host);
     if (host === site || host.endsWith(`.${site}`)) return true;
     if (site === 'x.com' && (host === 'twitter.com' || host.endsWith('.twitter.com'))) {
       return true;
@@ -56,7 +78,7 @@
     const catalog = globalThis.__DORABORA_COSMETIC_CATALOG || [];
 
     for (const rule of catalog) {
-      if (!matchesSite(rule.site)) continue;
+      if (!matchesSite(rule.site, rule.extId)) continue;
       const styleId = `dorabora-rule-${rule.extId}`;
       if (enabledSet.has(rule.id)) {
         if (rule.css) upsertCss(styleId, rule.css);

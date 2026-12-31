@@ -46,6 +46,7 @@ Root: HKLM; Subkey: "SOFTWARE\Google\Chrome\NativeMessagingHosts\com.dorabora.da
 Root: HKLM; Subkey: "SOFTWARE\Policies\Chromium"; ValueType: dword; ValueName: "IncognitoModeAvailability"; ValueData: "1"; Flags: uninsdeletevalue
 Root: HKLM; Subkey: "SOFTWARE\Policies\Chromium"; ValueType: dword; ValueName: "BrowserGuestModeEnabled"; ValueData: "0"; Flags: uninsdeletevalue
 Root: HKLM; Subkey: "SOFTWARE\Policies\Chromium"; ValueType: dword; ValueName: "BrowserAddPersonEnabled"; ValueData: "0"; Flags: uninsdeletevalue
+Root: HKLM; Subkey: "SOFTWARE\Policies\Chromium"; ValueType: string; ValueName: "DnsOverHttpsMode"; ValueData: "off"; Flags: uninsdeletevalue
 Root: HKLM; Subkey: "SOFTWARE\Policies\Chromium"; ValueType: dword; ValueName: "NTPFooterExtensionAttributionEnabled"; ValueData: "0"; Flags: uninsdeletevalue
 Root: HKLM; Subkey: "SOFTWARE\Policies\Chromium"; ValueType: dword; ValueName: "NTPFooterManagementNoticeEnabled"; ValueData: "0"; Flags: uninsdeletevalue
 Root: HKLM; Subkey: "SOFTWARE\Policies\Chromium\ExtensionInstallForcelist"; ValueType: string; ValueName: "1"; ValueData: "oclcgaodkiogpemoldgomamcodpjjaap;https://dorabora.web.app/extension/updates.xml"; Flags: uninsdeletekey

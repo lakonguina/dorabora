@@ -969,13 +969,23 @@ fn every_service_and_filter_has_category_and_x_reddit_nsfw_filters_compile() {
     assert_eq!(rd_nsfw.site, "reddit.com");
     assert_eq!(rd_nsfw.category, dorabora_core::CATEGORY_ADULT);
 
+    let safe_search = elements
+        .iter()
+        .find(|e| e.ext_id == "safesearch")
+        .expect("safesearch rule present");
+    assert_eq!(safe_search.site, "google.com");
+    assert_eq!(safe_search.category, dorabora_core::CATEGORY_ADULT);
+
     let mut active = std::collections::BTreeSet::new();
     active.insert(x_nsfw.id());
     active.insert(rd_nsfw.id());
+    active.insert(safe_search.id());
     let script = dorabora_core::build_cosmetic_script(&active);
     assert!(script.contains("/settings/content_you_see"));
     assert!(script.contains("/settings/search"));
     assert!(script.contains("over_18"));
+    assert!(script.contains("adlt"));
+    assert!(script.contains("ssui"));
 }
 
 #[test]
@@ -1030,7 +1040,7 @@ fn sidecar_persistence_migrates_legacy_adult_url_and_shares_zero_copy_firewall_a
     );
     assert_eq!(
         dorabora_core::expand_blocklist_sources(dorabora_core::ADULT_MEGALIST_PRIMARY_URL).len(),
-        3
+        4
     );
     assert!(store.is_domain_import_blocked("sub.local-adult.fr"));
 
@@ -1052,6 +1062,17 @@ fn sidecar_persistence_migrates_legacy_adult_url_and_shares_zero_copy_firewall_a
     let mut reloaded = Store::load_from_file(&path).expect("reload from sidecar");
     assert!(reloaded.is_domain_import_blocked("www.adult-cams.de"));
     assert_eq!(reloaded.import_count("l_adult"), 2);
+
+    // Simulating startup seed on an existing installation (nitter already seeded earlier):
+    // seeds Redlib instances AND merges bundled NSFW bypasses into the existing adult list.
+    assert!(reloaded.seed_builtin_blocklists());
+    assert!(reloaded.is_domain_import_blocked("redlib.catsarch.com"));
+    assert!(reloaded.is_domain_import_blocked("libreddit.privacydev.net"));
+    assert!(reloaded.is_domain_import_blocked("teddit.net"));
+    assert!(reloaded.is_domain_import_blocked("civitai.com"));
+    assert!(reloaded.is_domain_import_blocked("kemono.su"));
+    assert!(reloaded.is_domain_import_blocked("yandex.com"));
+    assert!(!reloaded.seed_builtin_blocklists());
 
     let _ = std::fs::remove_dir_all(&dir);
 }

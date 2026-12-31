@@ -167,6 +167,8 @@ WPLIST
   <false/>
   <key>BrowserAddPersonEnabled</key>
   <false/>
+  <key>DnsOverHttpsMode</key>
+  <string>off</string>
   <key>NTPFooterExtensionAttributionEnabled</key>
   <false/>
   <key>NTPFooterManagementNoticeEnabled</key>
